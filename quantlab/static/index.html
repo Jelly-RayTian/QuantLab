@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuantLab · 多资产量化研究</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="shell bar">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>QuantLab</a>
+      <nav class="view-nav" aria-label="终端视图">
+        <button id="tab-paper" class="tab" aria-pressed="true">模拟交易</button>
+        <button id="tab-research" class="tab" aria-pressed="false">实验研究</button>
+      </nav>
+      <div class="top-right"><span class="connection" id="connection" role="status" data-status="waiting"><i></i><span>连接行情中</span></span><span class="stamp">模拟模式</span></div>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="heading">
+      <div><h1 id="view-title">市场与组合</h1><p id="view-note">Kraken 现货 · USD</p></div>
+      <div class="group-strip" aria-label="实验组">
+        <button class="group" data-group="A" aria-pressed="true"><b>A</b><span>主流现货</span></button>
+        <button class="group" data-group="B" aria-pressed="false"><b>B</b><span>高波动现货</span></button>
+        <button class="group" data-group="C" aria-pressed="false"><b>C</b><span>Solana DEX</span></button>
+      </div>
+    </div>
+    <section id="paper-panel" aria-label="模拟交易">
+      <div id="watch" class="watch" aria-label="现货行情"></div>
+      <div class="paper-grid">
+        <section class="panel curve-panel">
+          <div class="panel-head chart-head">
+            <div><h2 id="chart-title">BTC / USD</h2><p id="chart-note">Kraken · 已收盘 1 分钟 K 线</p></div>
+            <div class="segmented" aria-label="图表类型"><button id="chart-market" aria-pressed="true">行情走势</button><button id="chart-equity" aria-pressed="false">组合净值</button></div>
+          </div>
+          <div class="chart-content">
+            <div class="chart-summary"><strong id="chart-value">—</strong><span id="chart-change"></span></div>
+            <div class="plot"><canvas id="curve" tabindex="0" role="img" aria-label="价格趋势图。聚焦后按方向键浏览数据点。"></canvas><output id="chart-hover" hidden></output></div>
+          </div>
+        </section>
+        <section class="panel ticket">
+          <div class="panel-head"><div><h2>模拟委托</h2><p id="order-note">按 Kraken 可见深度模拟成交</p></div><span class="ticket-mark" aria-hidden="true">↗</span></div>
+          <form id="order">
+            <div class="segmented side-switch" aria-label="委托方向">
+              <button type="button" data-side="buy" aria-pressed="true">买入</button>
+              <button type="button" data-side="sell" aria-pressed="false">卖出</button>
+            </div>
+            <input id="side" type="hidden" value="buy">
+            <label for="asset">交易对</label><select id="asset"></select>
+            <label for="amount">名义金额 <span>USD</span></label><input id="amount" type="number" required min="10" step="0.01" inputmode="decimal" value="100">
+            <div class="presets" aria-label="常用金额"><button type="button" data-amount="100">$100</button><button type="button" data-amount="250">$250</button><button type="button" data-amount="500">$500</button></div>
+            <button type="submit" id="submit-order" disabled>提交模拟委托 <span aria-hidden="true">↗</span></button>
+          </form>
+          <p id="order-result" role="status"></p>
+        </section>
+      </div>
+      <section class="metrics" aria-label="组合指标">
+        <div><span>组合净值</span><strong id="equity">—</strong><small id="cash">可用资金 —</small></div>
+        <div><span>组合收益</span><strong id="return">—</strong><small id="sharpe">日频 Sharpe —</small></div>
+        <div><span>最大回撤</span><strong id="drawdown">—</strong><small id="risk">买入暂停阈值 15%</small></div>
+        <div><span>累计执行成本</span><strong id="cost">—</strong><small id="fee-slip">手续费与滑点 —</small></div>
+      </section>
+      <section id="market-panel" class="panel">
+        <div class="panel-head"><div><h2 id="market-title">盘口与延迟</h2><p id="market-note">Kraken Spot · L2 WebSocket v2</p></div></div>
+        <div id="market" class="scroll"></div>
+      </section>
+      <div class="detail-grid">
+        <section class="panel"><div class="panel-head"><div><h2>币种损益与敞口</h2><p>已实现及未实现损益，含手续费</p></div></div><div class="scroll" id="positions"></div></section>
+        <section class="panel"><div class="panel-head"><div><h2>收益相关性</h2><p id="corr-note">最近 72 个已收盘 1 小时收益</p></div></div><div class="scroll" id="corr"></div></section>
+      </div>
+      <section class="panel"><div class="panel-head"><div><h2>模拟成交</h2><p>组合账户 · 最近 50 笔 · 多伦多时间</p></div></div><div class="scroll" id="fills"></div></section>
+      <section class="panel"><div class="panel-head"><div><h2>策略模拟账户</h2><p>独立起始资金 10,000 USD · 按策略版本、币种与周期开户</p></div></div><div class="scroll" id="candidates"></div></section>
+    </section>
+    <section id="research-panel" aria-label="实验研究" hidden>
+      <div class="panel"><div class="panel-head"><div><h2>研究实验</h2><p>选择已登记的实验，查看相同样本期的验证结果</p></div><select aria-label="研究实验" id="experiment"></select></div><div class="scroll" id="experiments"></div></div>
+      <div class="detail-grid">
+        <section class="panel"><div class="panel-head"><div><h2>全策略排名</h2><p>验证集净收益在各单元中的平均名次</p></div></div><div class="scroll" id="ranking"></div></section>
+        <section class="panel"><div class="panel-head"><div><h2>策略 × 币种热力图</h2><p>验证集净收益</p></div><select aria-label="实验周期" id="frame"></select></div><div id="heat" class="scroll"></div></section>
+      </div>
+      <section class="panel"><div class="panel-head"><div><h2>分币种、市场和周期表现</h2><p>每个实验单元使用独立模拟本金</p></div><select aria-label="样本阶段" id="split"><option value="validation">验证集</option><option value="holdout">最终测试集</option></select></div><div id="results" class="scroll"></div></section>
+      <section class="panel"><div class="panel-head"><div><h2>分市场状态表现</h2><p>按区间开始时的已知标签归因 · 同标签区间复合收益</p></div></div><div id="regimes" class="scroll"></div></section>
+      <section class="panel"><div class="panel-head"><div><h2>策略目录</h2><p>启用取决于算法与数据覆盖</p></div></div><div id="catalog" class="scroll"></div></section>
+    </section>
+    <footer>QuantLab <span id="updated"></span></footer>
+  </main>
+</body>
+</html>

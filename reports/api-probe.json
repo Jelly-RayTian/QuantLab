@@ -1,0 +1,169 @@
+{
+  "checked_at_utc": "2026-11-25T08:38:41.226133+00:00",
+  "results": {
+    "binance": {
+      "ok": true,
+      "sample": {
+        "jan_2025_archive": {
+          "BTC": {
+            "rows": 744,
+            "first_utc": "2025-01-01T00:00:00+00:00",
+            "last_utc": "2025-01-31T23:00:00+00:00"
+          },
+          "ETH": {
+            "rows": 744,
+            "first_utc": "2025-01-01T00:00:00+00:00",
+            "last_utc": "2025-01-31T23:00:00+00:00"
+          },
+          "SOL": {
+            "rows": 744,
+            "first_utc": "2025-01-01T00:00:00+00:00",
+            "last_utc": "2025-01-31T23:00:00+00:00"
+          }
+        },
+        "market_data_rest": true
+      }
+    },
+    "coinbase": {
+      "ok": true,
+      "sample": {
+        "BTC": {
+          "recent_rows": 13,
+          "two_sided": true
+        },
+        "ETH": {
+          "recent_rows": 13,
+          "two_sided": true
+        },
+        "SOL": {
+          "recent_rows": 13,
+          "two_sided": true
+        }
+      }
+    },
+    "kraken": {
+      "ok": true,
+      "sample": {
+        "BTC": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "ETH": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "SOL": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "XRP": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "DOGE": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "PEPE": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "AVAX": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "LINK": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "SUI": {
+          "two_sided": true,
+          "1m": {
+            "rows": 720,
+            "first_utc": "2026-11-24T20:38:00+00:00",
+            "last_utc": "2026-11-25T08:37:00+00:00"
+          }
+        },
+        "BTC_intervals": {
+          "5m": {
+            "rows": 720,
+            "first_utc": "2026-11-22T20:35:00+00:00",
+            "last_utc": "2026-11-25T08:30:00+00:00"
+          },
+          "15m": {
+            "rows": 720,
+            "first_utc": "2026-11-17T20:30:00+00:00",
+            "last_utc": "2026-11-25T08:15:00+00:00"
+          },
+          "1h": {
+            "rows": 720,
+            "first_utc": "2026-10-26T08:00:00+00:00",
+            "last_utc": "2026-11-25T07:00:00+00:00"
+          },
+          "4h": {
+            "rows": 720,
+            "first_utc": "2026-07-28T08:00:00+00:00",
+            "last_utc": "2026-11-25T04:00:00+00:00"
+          },
+          "1d": {
+            "rows": 720,
+            "first_utc": "2024-12-05T00:00:00+00:00",
+            "last_utc": "2026-11-24T00:00:00+00:00"
+          }
+        }
+      }
+    },
+    "dex_screener": {
+      "ok": true,
+      "sample": {
+        "new_pairs_discovered": 23
+      }
+    },
+    "jupiter": {
+      "ok": true,
+      "sample": {
+        "SOL_price_available": true
+      }
+    },
+    "solana": {
+      "ok": true,
+      "sample": {
+        "getHealth": "ok",
+        "getSlot": 473682305,
+        "getFirstAvailableBlock": 0
+      }
+    }
+  }
+}
