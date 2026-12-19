@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 
 from . import catalog, dex_research, live_book, markets as m, paper, research, trade_pnl
 from .store import Store
+from .fast import Monitor, MAX_AGE_MS
 from .portfolio_auto import Automation, FRAME as PORTFOLIO_FRAME, PORTFOLIO_FRAMES
 from .futures_paper import FuturesPaper
 
@@ -41,6 +42,7 @@ class Service:
         self.group_b = group_b
         self.active = m.GROUPS["A"] + (m.GROUPS["B"] if group_b else ())
         self.books = {}
+        self.fast = Monitor()
         self.errors = {}
         self.correlation_cache = {}
         self.lock = threading.Lock()
@@ -65,8 +67,11 @@ class Service:
             self.books[book.asset] = book
             self.errors.pop("kraken_stream", None)
         self.book_changed.set()
+        if book.received_mono is not None and book.latency_ms <= MAX_AGE_MS:
+            self.fast.tick(book.asset, book.received_mono, book.bids, book.asks)
 
     def _invalidate_books(self, reason):
+        self.fast.reset()
         with self.lock:
             self.books.clear()
             self.errors["kraken_stream"] = reason

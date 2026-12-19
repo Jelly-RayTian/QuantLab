@@ -5,23 +5,37 @@
   <header class="top">
     <div class="shell bar">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>QuantLab</a>
-      <nav class="view-nav" aria-label="终端视图"><a class="tab" href="/chart">K 线</a><a class="tab" href="/">模拟交易</a><a class="tab" href="/?view=research">实验研究</a><a class="tab" href="/futures">永续合约</a><a class="tab" href="/lab" aria-current="page">策略评估</a></nav>
+      <nav class="view-nav" aria-label="终端视图"><a class="tab" href="/chart">K 线</a><a class="tab" href="/">模拟交易</a><a class="tab" href="/?view=research">实验研究</a><a class="tab" href="/futures">永续合约</a><a class="tab" href="/lab" aria-current="page">策略与高频</a></nav>
       <div class="top-right"><span class="stamp">研究模式</span></div>
     </div>
-  </header><main class="shell lab"><div class="heading"><h1>策略评估</h1><span>Kraken　/　现货　/　1H</span></div>
+  </header><main class="shell lab"><div class="heading"><h1>策略评估</h1><div class="segmented"><button id="slow-mode" aria-pressed="true">策略回测</button><button id="fast-mode" aria-pressed="false">高频模拟</button></div></div>
+<div id="slow">
+<div class="desk-strip"><strong id="selection">加载策略…</strong><div class="desk-actions"><button class="control-button" id="all">全选</button><button class="control-button quiet" id="clear">清空</button></div></div>
+<div id="choices"></div>
 <form><label>标的 <select name="asset"><option>BTC</option><option>ETH</option><option>SOL</option></select></label>
 <label>额外延迟 <select name="delay"><option value="0">0 小时</option><option value="1">1 小时</option><option value="2">2 小时</option></select></label>
 <label>冲击系数 (bp) <input name="impact" type="number" min="0" max="500" value="10" required></label>
 <label>调仓间隔 (小时) <select name="interval"><option>1</option><option>4</option><option>12</option><option>24</option></select></label>
-<button>运行回测</button></form><p id="status" role="status"></p>
+<button type="submit" disabled>运行回测</button></form><p id="status" role="status"></p>
 <section hidden><div class="summary metrics"></div><div class="charts"><article><div><b id="title"></b><label>显示根数 <input type="range" min="24" max="200" value="96"></label></div>
 <p id="ohlc"></p><canvas aria-label="小时蜡烛图"></canvas></article>
 <article><div><b id="selected"></b>
-<select id="compare" aria-label="对比曲线"><option value="all">全部策略与基准</option><option value="hold">仅对比买入持有</option><option value="off">仅当前策略</option></select></div>
+<select id="compare" aria-label="对比曲线"><option value="all">全部策略与基准</option><option value="hold" selected>仅对比买入持有</option><option value="off">仅当前策略</option></select></div>
 <p id="detail"></p><canvas aria-label="样本外净值"></canvas><div id="legend"></div><p id="folds"></p></article></div>
 <div class="desk-strip"><h2>样本外排名</h2><button id="export" class="control-button">导出净值 CSV</button></div>
 <p>点击策略查看净值和分段收益。买入持有基准按首尾开盘价计算，满仓且不扣成本。排名先看入围状态，再按净收益减最大回撤排序。</p>
-<article class="scroll"><table><thead><tr><th>策略</th><th>净收益</th><th>最大回撤</th><th>夏普</th><th>索提诺</th><th>模拟回撤 P95</th><th>筛选</th></tr></thead><tbody></tbody></table></article>
+<article class="scroll"><table><thead><tr><th>策略</th><th>净收益</th><th>成本占本金</th><th>交易小时</th><th>最大回撤</th><th>夏普</th><th>索提诺</th><th>模拟回撤 P95</th><th>筛选</th></tr></thead><tbody></tbody></table></article>
 </section>
 <details><summary>回测方法与风险说明</summary>每轮训练 168 小时，向前测试 48 小时，尾段可能不足 48 小时。夏普与索提诺按 8760 小时年化，短期估计可能极不稳定。模拟回撤使用 300 次六小时分块重采样。配对策略假设可做空，未计借贷成本。筛选仅供研究，不触发交易。</details>
-</main></body></html>
+</div>
+<div hidden id="fast">
+<div class="desk-strip"><h2>实时盘口实验</h2><select id="fast-asset" aria-label="高频交易对"><option>BTC</option><option>ETH</option><option>SOL</option></select></div>
+<p id="feed" role="status"></p>
+<article class="scroll"><table><thead><tr><th>算法</th><th>信号</th><th>已平仓</th><th>毛盈亏 $</th><th>手续费 $</th><th>净盈亏 $</th><th>平均等待 ms</th><th>拒单</th><th>中断持仓</th><th>状态</th></tr></thead><tbody id="fast-rows"></tbody></table></article>
+<p>三个算法独立运行。服务启动时开始统计，不使用组合资金。每次约 100 USD，信号后至少等待 100 ms 再按盘口逐档成交。持有至少 2 秒后发出退出请求，退出也有等待时间。单边费率 0.8%。</p>
+<article><h2>信号规则</h2>
+<p>五档失衡　前五档买卖数量差除以总量超过 35%。</p>
+<p>微价格偏移　最优档数量加权微价格高于中间价超过四分之一价差。</p>
+<p>短线动量　相邻盘口的中间价涨幅超过 0.001%。</p></article>
+<p>每秒刷新展示，算法逐事件处理。超过 3 秒的行情间断会中止原仓位。仅统计完整往返的盈亏，重启后清零。等待时间不包含上游行情传输，不能代表实盘执行速度。</p>
+</div></main></body></html>

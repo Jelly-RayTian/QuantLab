@@ -51,3 +51,12 @@
  .lab tr.active td:first-child {background:#20364b}
 }
 #legend{font:12px var(--mono);margin-top:12px;gap:10px;justify-content:start} #compare{font-size:12px;max-width:100%} .lab .desk-strip h2{margin:0}
+#choices {display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:7px;margin-bottom:16px}
+#choices label {display:flex;align-items:center;gap:8px;padding:9px;border:1px solid var(--line);border-radius:6px;cursor:pointer}
+#choices label:has(:checked){background:#1a2b3d;color:#c5e4ff;border-color:#315172}
+#choices input{accent-color:var(--accent)}
+#fast tbody tr{cursor:default}
+#fast select {font-size:15px}
+#fast article h2 {margin:0}
+#feed {font-family:var(--mono);color:var(--ink)}
+@media(max-width:400px){#choices{grid-template-columns:repeat(2,1fr)}}

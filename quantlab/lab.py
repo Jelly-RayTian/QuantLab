@@ -7,7 +7,42 @@ import time
 from . import paper
 
 TRAIN, TEST = 168, 48
-NAMES = ("配对价差", "多因子", "岭回归")
+STRATEGIES = {
+    "pair": ("配对价差", "两资产对数价差偏离均值 1 个标准差时反向配对"),
+    "factor": ("多因子", "趋势、短期动量、相对成交量按 7:2:1 加权"),
+    "ridge": ("岭回归", "滚动拟合下一小时开盘到开盘收益，预测为正时持有"),
+    "sma": ("均线趋势", "6 小时均价高于 24 小时均价"),
+    "momentum": ("动量延续", "过去 12 小时涨幅超过 1%"),
+    "breakout": ("通道突破", "收盘高于此前 20 根最高价"),
+    "rsi": ("RSI 反转", "14 期简单 RSI 低于 30"),
+    "band": ("布林回归", "收盘低于 20 期均值减 2 倍标准差"),
+    "volume": ("放量上涨", "成交量超过此前 20 期均量 1.5 倍且收阳"),
+    "vwap": ("量价趋势", "收盘高于 24 期成交量加权典型价格"),
+    "relative": ("相对强度", "24 小时涨幅为正且超过配对资产"),
+    "quiet": ("低波趋势", "近 6 小时波动低于全天且 24 小时上涨"),
+}
+
+
+def signals(hist):
+    close = [r[4] for r in hist]
+    last = close[-1]
+    changes = [b-a for a,b in zip(close,close[1:])][-14:]
+    movement = sum(map(abs, changes))
+    rsi = sum(max(0,x) for x in changes)/movement if movement else .5
+    ret = [b/a-1 for a,b in zip(close,close[1:])]
+    typical = sum(sum(r[2:5])*r[5]/3 for r in hist[-24:])
+    volume = sum(r[5] for r in hist[-24:])
+    return {
+        "sma": st.mean(close[-6:]) > st.mean(close[-24:]),
+        "momentum": last/close[-13] > 1.01,
+        "breakout": last > max(r[2] for r in hist[-21:-1]),
+        "rsi": rsi < .30,
+        "band": last < st.mean(close[-20:])-2*st.pstdev(close[-20:]),
+        "volume": hist[-1][5] > 1.5*st.mean(r[5] for r in hist[-21:-1]) and last > hist[-1][1],
+        "vwap": last*volume > typical,
+        "relative": last/close[0] > max(1.,hist[-1][10]/hist[0][10]),
+        "quiet": st.pstdev(ret[-6:]) < st.pstdev(ret) and last > close[0],
+    }
 
 
 def drawdown(curve):
@@ -70,7 +105,10 @@ def features(rows, i):
     return (trend, changes[-1]/vol, volume-1, -z), min(.35, .002/vol)
 
 
-def simulate(rows, delay=0, impact=10, interval=1):
+def simulate(rows, delay=0, impact=10, interval=1, strategies=None):
+    selected = list(STRATEGIES) if strategies is None else list(dict.fromkeys(strategies))
+    if not selected or any(key not in STRATEGIES for key in selected):
+        raise ValueError("请至少选择一个有效策略")
     # One extra hour of lag per delay unit. Labels end before each fit.
     first = 25 + delay
     start = first + TRAIN + 1
@@ -78,8 +116,10 @@ def simulate(rows, delay=0, impact=10, interval=1):
         raise ValueError(f"至少需要 {start+2*TEST+1} 根连续且同步的小时线，当前 {len(rows)} 根")
     feats = [None]*first + [features(rows, i-delay) for i in range(first, len(rows))]
     labels = [b[1]/a[1]-1 for a, b in zip(rows, rows[1:])]
+    rules = [None]*first + [signals(rows[i-delay-25:i-delay]) for i in range(first,len(rows))]
     results = []
-    for model, name in enumerate(NAMES):
+    for model in selected:
+        name, description = STRATEGIES[model]
         returns, folds, train_scores = [], [], []
         weights = [0., 0.]
         fees = slips = 0.
@@ -87,14 +127,17 @@ def simulate(rows, delay=0, impact=10, interval=1):
         trades = 0
         for k in range(start, len(rows)-1, TEST):
             train = range(k-TRAIN-1, k-1)
-            coef = ridge([feats[i][0] for i in train], [labels[i] for i in train])
+            if model == "ridge":
+                coef = ridge([feats[i][0] for i in train], [labels[i] for i in train])
 
             def target(i):
                 x, cap = feats[i]
-                if model == 0:
+                if model in rules[i]:
+                    return [cap if rules[i][model] else 0., 0.]
+                if model == "pair":
                     side = math.copysign(cap, x[3]) if abs(x[3]) >= 1 else 0.
                     return [side, -side]
-                score = (.7*x[0] + .2*x[1] + .1*x[2] if model == 1
+                score = (.7*x[0] + .2*x[1] + .1*x[2] if model == "factor"
                          else sum(a*b for a, b in zip(coef, x)))
                 return [cap if score > 0 else 0., 0.]
 
@@ -137,7 +180,7 @@ def simulate(rows, delay=0, impact=10, interval=1):
         gap = st.mean(train_scores)-st.mean(returns)
         warning = st.mean(train_scores)>0 >= st.mean(returns) or sum(x>0 for x in folds)*2 <= len(folds)
         eligible = not warning and stats["net"]>0 and stats["dd"]<paper.MAX_DRAWDOWN and trades>=5
-        results.append(dict(name=name, folds=folds, gap=gap, warning=warning, eligible=eligible,
+        results.append(dict(key=model, name=name, description=description, folds=folds, gap=gap, warning=warning, eligible=eligible,
                             fees=fees, slips=slips, trades=trades, **stats))
     results.sort(key=lambda r:(r["eligible"], r["net"]-r["dd"]), reverse=True)
     return dict(bars=[r[:6] for r in rows], start=start, results=results)
@@ -165,4 +208,4 @@ def report(store, params):
         if any(not math.isfinite(v) or v<=0 for v in tuple(row)[1:5]+tuple(row)[7:11]):
             raise ValueError("价格数据无效")
         data.append(tuple(row))
-    return dict(asset=asset, peer=peer, **simulate(data[::-1], delay, impact, interval))
+    return dict(asset=asset, peer=peer, **simulate(data[::-1], delay, impact, interval, params.get("strategy")))

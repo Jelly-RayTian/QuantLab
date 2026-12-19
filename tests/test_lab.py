@@ -25,7 +25,7 @@ class ResearchTests(unittest.TestCase):
             report = lab.report(store, {})
             json.dumps(report, allow_nan=False)
             self.assertEqual(report["results"], lab.simulate(self.rows)["results"])
-            self.assertEqual(len(report["results"]), 3)
+            self.assertEqual(len(report["results"]), 12)
             with store.connection(write=True) as db:
                 db.execute("DELETE FROM bars WHERE ts=?", (300*3600,))
             with self.assertRaises(ValueError):
@@ -48,7 +48,17 @@ class ResearchTests(unittest.TestCase):
         self.assertTrue(all(r["trades"] <= 7 for r in slow["results"]))
         for row in high["results"]:
             low = next(x for x in base["results"] if x["name"]==row["name"])
-            self.assertGreater(row["slips"], low["slips"])
+            if row["trades"]:
+                self.assertGreater(row["slips"], low["slips"])
+            else:
+                self.assertEqual(row["slips"], 0)
+
+    def test_selection(self):
+        result = lab.simulate(self.rows, strategies=["ridge","rsi","ridge"])
+        self.assertEqual({r["key"] for r in result["results"]}, {"ridge","rsi"})
+        for invalid in ([], ["unknown"]):
+            with self.assertRaises(ValueError):
+                lab.simulate(self.rows, strategies=invalid)
 
     def test_depth_and_drawdown(self):
         self.assertEqual(depth_replay.sweep([(10,1),(11,2)],2),21)

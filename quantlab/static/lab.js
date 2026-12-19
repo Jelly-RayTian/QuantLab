@@ -9,7 +9,7 @@ function comparisons(){
   const market=data.bars.slice(data.start);
   const series=[{name:data.asset+' 买入持有',curve:market.map(b=>b[1]/market[0][1]),tone:'#ffca76'}];
   if(mode==='all')data.results.forEach((r,i)=>{
-    if(r!==current)series.push({...r,tone:['#81caff','#ca9bff','#6ed8de'][i]});
+    if(r!==current)series.push({...r,tone:'hsl('+((i*137+200)%360)+' 78% 69%)'});
   });
   return series;
 }
@@ -105,35 +105,40 @@ function select(r,row){
     title.textContent=label;number.textContent=value;number.className=kind;
     cell.append(title,number);$('.summary').append(cell);
   }
-  document.querySelectorAll('tbody tr').forEach(el=>el.classList.toggle('active',el===row));
+  document.querySelectorAll('#slow tbody tr').forEach(el=>el.classList.toggle('active',el===row));
   $('#selected').textContent=r.name+' · 样本外净值';
-  $('#detail').textContent='发生交易的小时数 '+r.trades+'　手续费占初始净值  '+pct(r.fees)+'　滑点占初始净值  '+pct(r.slips)+'　训练与测试小时均收益差 '+(r.gap*10000).toFixed(2)+' bp'+(r.warning?'　⚠ 样本外表现不稳':'');
+  $('#detail').textContent=r.description+'。发生交易的小时数 '+r.trades+'　手续费占初始净值  '+pct(r.fees)+'　滑点占初始净值  '+pct(r.slips)+'　训练与测试小时均收益差 '+(r.gap*10000).toFixed(2)+' bp'+(r.warning?'　⚠ 样本外表现不稳':'');
   $('#folds').textContent='分段净收益　'+r.folds.map(pct).join('　');
   draw();
 }
 async function run(e){
   e?.preventDefault();
+  const selected=[...document.querySelectorAll('#choices input:checked')];
+  if(!selected.length)return;
+  const params=new URLSearchParams(new FormData($('form')));
+  selected.forEach(item=>params.append('strategy',item.value));
   $('section').hidden=true;data=null;
+  lock(true);
   $('form button').disabled=true;$('#status').textContent='读取本机行情…';
   try{
-    const response=await fetch('/api/lab?'+new URLSearchParams(new FormData($('form'))));
+    const response=await fetch('/api/lab?'+params);
     const result=await response.json();
     if(!response.ok)throw Error(result.error);
     data=result;
     $('section').hidden=false;
-    $('#status').textContent='测试区间　'+date(data.bars[data.start][0])+' — '+date(data.bars.at(-1)[0]);
+    $('#status').textContent=data.asset+' · '+data.results.length+' 个策略 · '+data.results.filter(r=>r.eligible).length+' 个入围　'+date(data.bars[data.start][0])+' — '+date(data.bars.at(-1)[0]);
     $('#title').textContent=data.asset+'/USD　·　配对基准 '+data.peer;
     $('tbody').replaceChildren();
     data.results.forEach((r,i)=>{
       const row=$('tbody').insertRow();
-      for(const v of [r.name,pct(r.net),pct(r.dd),r.sharpe?.toFixed(2)??'—',r.sortino?.toFixed(2)??'—',pct(r.stress),r.eligible?'入围':'淘汰'])row.insertCell().textContent=v;
+      for(const v of [r.name,pct(r.net),pct(r.fees+r.slips),r.trades,pct(r.dd),r.sharpe?.toFixed(2)??'—',r.sortino?.toFixed(2)??'—',pct(r.stress),r.eligible?'入围':'淘汰'])row.insertCell().textContent=v;
       row.cells[1].className=r.net<0?'loss':'gain';
       row.tabIndex=0;row.onclick=()=>select(r,row);
       row.onkeydown=e=>{if(e.key==='Enter')row.click()};
       if(!i)row.click();
     });
   }catch(err){$('#status').textContent=err.message+'。请检查 BTC 和配对币种的本地小时线。'}
-  finally{$('form button').disabled=false}
+  finally{lock(false);updateSelection(false)}
 }
 $('#compare').onchange=draw;
 $('#export').onclick=()=>{
@@ -147,4 +152,71 @@ $('#export').onclick=()=>{
 };
 const requested=new URLSearchParams(location.search).get('asset');
 if(['BTC','ETH','SOL'].includes(requested))$('[name=asset]').value=requested;
-$('form').onsubmit=run;run();
+$('form').onsubmit=run;
+
+function lock(value){
+  for(const control of document.querySelectorAll('#choices input,form select,form input,#all,#clear'))control.disabled=value;
+}
+function updateSelection(dirty=true){
+  const count=document.querySelectorAll('#choices input:checked').length;
+  $('#selection').textContent='已选 '+count+' 个策略';
+  $('form button').disabled=!count;
+  if(dirty){
+    $('section').hidden=true;
+    $('#status').textContent=count?'选择完成后点击运行回测。':'请选择一个或多个策略。';
+  }
+}
+async function setup(){
+  try{
+    const response=await fetch('/api/strategies');
+    if(response.status===404 && location.port==='8875'){
+      location.replace('http://127.0.0.1:8876/lab'+location.search+location.hash);return;
+    }
+    const catalog=await response.json();
+    for(const [key,[name,desc]] of Object.entries(catalog)){
+      const label=document.createElement('label'), input=document.createElement('input');
+      input.type='checkbox';input.value=key;input.checked=true;
+      label.title=desc;label.append(input,name);$('#choices').append(label);
+    }
+    updateSelection(false);
+    await run();
+  }catch{ $('#selection').textContent='无法加载策略，请刷新重试'; }
+}
+for(const id of ['all','clear'])$('#'+id).onclick=()=>{
+  for(const box of document.querySelectorAll('#choices input'))box.checked=id==='all';
+  updateSelection();
+};
+$('#choices').onchange=$('form').oninput=()=>updateSelection();
+let loading=false;
+async function refreshFast(){
+  if($('#fast').hidden||document.hidden||loading)return;
+  loading=true;
+  try{
+    const response=await fetch('/api/fast',{cache:'no-store'});
+    const stats=(await response.json())[$('#fast-asset').value];
+    const fresh=stats.age!==null&&stats.age<=3;
+    $('#feed').textContent=(fresh?'盘口在线':'等待新盘口')+'　·　'+stats.events.toLocaleString()+' 次更新　·　五档失衡 '+(fresh?pct(stats.depth):'—')+'　·　微价格偏移 '+(fresh?pct(stats.micro)+' 价差':'—');
+    const rows=$('#fast-rows');rows.replaceChildren();
+    for(const s of stats.results){
+      const row=rows.insertRow();
+      for(const value of [s.name,s.signals,s.closed,s.gross.toFixed(4),s.fees.toFixed(4),s.net.toFixed(4),
+        s.latency_ms?.toFixed(0)??'—',s.rejected,s.interrupted,!fresh?'行情中断':s.pending?(s.open?'待退出':'待买入'):s.open?'持仓':'空仓']){
+        row.insertCell().textContent=value;
+      }
+      row.cells[5].className=s.net<0?'loss':s.net>0?'gain':'';
+    }
+  }catch{$('#feed').textContent='连接中断，正在重试';$('#fast-rows').replaceChildren()}
+  finally{loading=false}
+}
+function switchView(fast){
+  $('#slow').hidden=fast;$('#fast').hidden=!fast;
+  $('#slow-mode').setAttribute('aria-pressed',String(!fast));
+  $('#fast-mode').setAttribute('aria-pressed',String(fast));
+  if(fast)refreshFast();else if(data)draw();
+}
+$('#fast-mode').onclick=()=>switchView(true);
+$('#slow-mode').onclick=()=>switchView(false);
+$('#fast-asset').onchange=refreshFast;
+setInterval(refreshFast,1000);
+if(location.hash==='#fast')switchView(true);
+setup();

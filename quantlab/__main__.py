@@ -2,11 +2,14 @@ import argparse
 import json
 import re
 import sys
+import threading
+import sqlite3
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import lab, markets, probes, research
+from . import fast, lab, live_book, markets, probes, research
 from .service import Service
 from .store import Store
 
@@ -20,12 +23,31 @@ FILES = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css
          "/futures.js": ("futures.js", "application/javascript")}
 
 
-def serve(path, port, group_b):
+class ResearchOnly:
+    """Sidecar for an already running terminal. No account or order access."""
+    def __init__(self, path):
+        self.uri = Path(path).resolve().as_uri() + "?mode=ro"
+        self.stop = threading.Event()
+        self.fast = fast.Monitor()
+        self.store = self
+
+    def connection(self):
+        return closing(sqlite3.connect(self.uri, uri=True))
+
+    def start(self):
+        def publish(book):
+            if book.latency_ms <= fast.MAX_AGE_MS:
+                self.fast.tick(book.asset, book.received_mono, book.bids, book.asks)
+        threading.Thread(target=live_book.follow, daemon=True,
+                         args=(markets.GROUPS["A"], self.stop, publish, lambda _: self.fast.reset())).start()
+
+
+def serve(path, port, group_b, research_only=False):
     try:
         import websocket  # Required only by the dashboard service.
     except ImportError as exc:
         raise ValueError("Install the live feed dependency with: python3 -m pip install -r requirements.txt") from exc
-    service = Service(path, group_b)
+    service = ResearchOnly(path) if research_only else Service(path, group_b)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -74,6 +96,15 @@ def serve(path, port, group_b):
             if not self.local():
                 return
             url = urlsplit(self.path)
+            if research_only and url.path not in ("/lab","/lab.js","/lab.css","/style.css",
+                                                   "/api/lab","/api/fast","/api/strategies"):
+                if url.path in ("/", "/chart", "/futures") and port != 8875:
+                    self.send_response(302)
+                    self.send_header("Location","http://127.0.0.1:8875"+self.path)
+                    self.end_headers()
+                else:
+                    self.json({"error":"Research only"},404)
+                return
             if url.path in FILES:
                 name, mime = FILES[url.path]
                 self.respond((STATIC / name).read_bytes(), mime)
@@ -82,6 +113,10 @@ def serve(path, port, group_b):
                     self.json(service.chart(parse_qs(url.query)))
                 except ValueError as exc:
                     self.json({"error": str(exc)}, 400)
+            elif url.path == "/api/strategies":
+                self.json(lab.STRATEGIES)
+            elif url.path == "/api/fast":
+                self.json(service.fast.snapshot())
             elif url.path == "/api/lab":
                 try:
                     self.json(lab.report(service.store, parse_qs(url.query)))
@@ -129,6 +164,9 @@ def serve(path, port, group_b):
                 self.json({"error": "Unknown path"}, 404)
 
         def do_POST(self):
+            if research_only:
+                self.json({"error":"Research only"},403)
+                return
             if not self.local():
                 return
             if self.path not in ("/api/paper-order", "/api/paper-close", "/api/paper-automation",
@@ -196,6 +234,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     web = sub.add_parser("serve")
     web.add_argument("--port", type=int, default=8875)
+    web.add_argument("--research-only", action="store_true", help="Read-only lab alongside the running terminal")
     web.add_argument("--group-b", action="store_true", help="Enable Kraken Group B polling and paper execution")
     sub.add_parser("probe")
     sync = sub.add_parser("sync", help="Load recent Kraken closed candles")
@@ -216,7 +255,7 @@ def main():
         cmd.add_argument("experiment")
     args = parser.parse_args()
     if args.command == "serve":
-        serve(args.db, args.port, args.group_b)
+        serve(args.db, args.port, args.group_b, args.research_only)
         return
     if args.command == "probe":
         print(json.dumps(probes.run(), indent=2))
