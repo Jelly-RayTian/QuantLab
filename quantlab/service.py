@@ -6,8 +6,12 @@ import statistics
 import threading
 import time
 
-from . import catalog, live_book, markets as m, paper, research
+from decimal import Decimal, InvalidOperation
+
+from . import catalog, dex_research, live_book, markets as m, paper, research, trade_pnl
 from .store import Store
+from .portfolio_auto import Automation, FRAME as PORTFOLIO_FRAME, PORTFOLIO_FRAMES
+from .futures_paper import FuturesPaper
 
 
 def pearson(x, y):
@@ -19,8 +23,8 @@ def correlations(store, assets):
     history = {}
     for asset in assets:
         step = m.FRAMES["1h"]
-        start = int(time.time()) // step * step - 73 * step
-        bars = store.history("kraken", asset, "1h", start=start)
+        end = int(time.time()) // step * step
+        bars = store.history("kraken", asset, "1h", start=end - 73 * step, end=end)
         history[asset] = {b.ts: b.close / a.close - 1 for a, b in zip(bars, bars[1:]) if b.ts - a.ts == step}
     shared = sorted(set.intersection(*(set(v) for v in history.values()))) if history else []
     data = {}
@@ -41,10 +45,19 @@ class Service:
         self.correlation_cache = {}
         self.lock = threading.Lock()
         self.stop = threading.Event()
+        self.portfolio_auto = Automation(self)
+        self.dex_research = dex_research.DexResearch(self.store, self.stop)
+        self.futures = FuturesPaper(self.store, self.stop)
+        self.discovery_wake = threading.Event()
 
     def book_map(self):
         with self.lock:
             return dict(self.books)
+
+    def refresh_correlations(self, group):
+        value = correlations(self.store, m.GROUPS[group])
+        with self.lock:
+            self.correlation_cache[group] = value
 
     def _put_book(self, book):
         with self.lock:
@@ -74,7 +87,8 @@ class Service:
                 "latency_ms": book.latency_ms if book else None,
                 "source": book.source if book else None,
             })
-        return {"group": group, "markets": rows, "at": now, "error": problem, "enabled": self.enabled(group)}
+        return {"group": group, "markets": rows, "at": now, "error": problem,
+                "enabled": self.enabled(group), "book_max_age": paper.BOOK_MAX_AGE}
 
     def market_series(self, group, asset):
         if not self.enabled(group) or asset not in m.GROUPS[group]:
@@ -84,6 +98,38 @@ class Service:
 
     def enabled(self, group):
         return group == "A" or group == "B" and self.group_b
+
+    @staticmethod
+    def _can_run_strategy(db, group, bar_end):
+        control = db.execute("SELECT paused,resume_after FROM strategy_control WHERE cohort=?", (group,)).fetchone()
+        return control is None or (not control["paused"] and bar_end > control["resume_after"])
+
+    @staticmethod
+    def _set_strategy_control(db, groups, paused, now):
+        db.executemany("""
+            INSERT INTO strategy_control VALUES (?,?,?)
+            ON CONFLICT(cohort) DO UPDATE SET paused=excluded.paused,resume_after=excluded.resume_after
+            WHERE strategy_control.paused<>excluded.paused
+            """, [(item, int(paused), 0 if paused else now) for item in groups])
+        if paused:
+            db.executemany("""
+                UPDATE portfolio_auto_settings SET startup_bar=NULL WHERE startup_bar IS NOT NULL
+                AND account IN (SELECT account FROM portfolio_cycles WHERE cohort=? AND archived_at IS NULL)
+                """, ((item,) for item in groups))
+
+    def set_strategy_paused(self, group, paused):
+        if type(paused) is not bool or (group == "all" and not paused):
+            raise ValueError("Invalid automation setting")
+        if group not in ("all", "C") and not self.enabled(group):
+            raise ValueError("This group is not enabled for paper execution")
+        groups = tuple(m.GROUPS) if group == "all" else (group,)
+        with self.store.connection(write=True) as db:
+            self._set_strategy_control(db, groups, paused, time.time())
+            if group == "all":
+                db.execute("UPDATE futures_account SET enabled=0 WHERE id='D'")
+        if "C" in groups:
+            self.discovery_wake.set()
+        return {"paused": paused, "groups": groups}
 
     def _candidates(self):
         return [(group, asset, key) for group in ("A", "B") if self.enabled(group)
@@ -106,6 +152,8 @@ class Service:
         if not paper.fresh(book, now) or book.event_at < end:
             return
         with self.store.connection() as db:
+            if not self._can_run_strategy(db, group, end):
+                return
             if db.execute("SELECT 1 FROM decisions WHERE account=? AND bar_end=?", (account, end)).fetchone():
                 return
             reserved = db.execute("SELECT 1 FROM holdouts WHERE begins<? AND ends>?", (end, window[0].ts)).fetchone()
@@ -113,6 +161,8 @@ class Service:
                 return
         weight = catalog.target_weight(plugin, window)
         with self.store.connection(write=True) as db:
+            if not self._can_run_strategy(db, group, end):
+                return
             # A research process may have reserved a holdout since the initial read.
             if db.execute("SELECT 1 FROM holdouts WHERE begins<? AND ends>?", (end, window[0].ts)).fetchone():
                 return
@@ -155,19 +205,24 @@ class Service:
         books = self.book_map()
         now = time.time()
         with self.store.connection(write=True) as db:
-            for row in db.execute("SELECT id,cash FROM accounts").fetchall():
+            for row in db.execute("""
+                SELECT a.id,a.cash FROM accounts a LEFT JOIN portfolio_cycles c ON c.account=a.id
+                WHERE c.archived_at IS NULL
+            """).fetchall():
                 value = paper.mark(row["cash"], paper.account_positions(db, row["id"]), books, now)
                 paper.update_equity(db, row["id"], value, now)
 
     def candle_loop(self):
         last = {}
         windows = {}
+        priority = {frame: index for index, frame in enumerate(PORTFOLIO_FRAMES)}
         while not self.stop.is_set():
             now = int(time.time())
             candidates = self._candidates()
             subscriptions = {(asset, frame) for _, asset, _ in candidates for frame in m.FRAMES}
             subscriptions |= {(asset, frame) for asset in self.active for frame in ("1m", "1h")}
-            pending = [(asset, frame) for asset, frame in sorted(subscriptions)
+            pending = [(asset, frame) for asset, frame in sorted(
+                subscriptions, key=lambda item: (priority.get(item[1], len(priority)), item))
                        if now // m.FRAMES[frame] != last.get((asset, frame))]
             for asset, frame in pending:
                 if self.stop.is_set():
@@ -185,6 +240,16 @@ class Service:
                 except (ValueError, OSError, KeyError, StopIteration) as exc:
                     with self.lock:
                         self.errors[f"{asset}/{frame}"] = str(exc)
+            for group in ("A", "B"):
+                if self.enabled(group):
+                    for asset in m.GROUPS[group]:
+                        try:
+                            self.portfolio_auto.on_candle(group, asset, windows.get((asset, PORTFOLIO_FRAME), ()))
+                            with self.lock:
+                                self.errors.pop(f"portfolio/{asset}", None)
+                        except (ValueError, ArithmeticError, KeyError) as exc:
+                            with self.lock:
+                                self.errors[f"portfolio/{asset}"] = str(exc)
             for group, asset, key in candidates:
                 for frame in m.FRAMES:
                     try:
@@ -197,13 +262,17 @@ class Service:
             if any(frame == "1h" for _, frame in pending):
                 for group in ("A", "B"):
                     if self.enabled(group):
-                        value = correlations(self.store, m.GROUPS[group])
-                        with self.lock:
-                            self.correlation_cache[group] = value
+                        self.refresh_correlations(group)
             self.stop.wait(12)
 
     def discovery_loop(self):
         while not self.stop.is_set():
+            self.discovery_wake.clear()
+            with self.store.connection() as db:
+                paused = dex_research.is_paused(db)
+            if paused:
+                self.discovery_wake.wait(10)
+                continue
             try:
                 self.store.save_discovery(m.dex_pairs())
                 with self.lock:
@@ -211,7 +280,8 @@ class Service:
             except (ValueError, OSError, KeyError) as exc:
                 with self.lock:
                     self.errors["dex_screener"] = str(exc)
-            self.stop.wait(180)
+            self.dex_research.scan()
+            self.discovery_wake.wait(180)
 
     def start(self):
         def equity():
@@ -222,30 +292,188 @@ class Service:
         def stream():
             live_book.follow(self.active, self.stop, self._put_book, self._invalidate_books)
 
-        for task in (stream, equity, self.candle_loop, self.discovery_loop):
+        def portfolio_orders():
+            while not self.stop.is_set():
+                self.portfolio_auto.process_exits()
+                for group in ("A", "B"):
+                    try:
+                        if self.portfolio_auto.process_ready_bar(group):
+                            with self.lock:
+                                self.errors.pop(f"portfolio/start-{group}", None)
+                    except (ValueError, ArithmeticError, KeyError) as exc:
+                        with self.lock:
+                            self.errors[f"portfolio/start-{group}"] = str(exc)
+                self.stop.wait(1)
+
+        for task in (stream, equity, portfolio_orders, self.candle_loop, self.discovery_loop, self.futures.run):
             threading.Thread(target=task, daemon=True, name=task.__name__).start()
 
-    def manual(self, group, asset, side, amount, request_id):
+    @staticmethod
+    def _portfolio_account(db, group):
+        return db.execute("SELECT account FROM portfolio_cycles WHERE cohort=? AND archived_at IS NULL",
+                          (group,)).fetchone()["account"]
+
+    def initialize_portfolio(self, group, expected_account, initial, request_id):
+        if group not in m.GROUPS:
+            raise ValueError("Unknown group")
+        try:
+            capital = Decimal(str(initial))
+            valid = capital.is_finite() and Decimal("0.01") <= capital <= 1_000_000_000
+            if not valid or capital.quantize(Decimal("0.01")) != capital:
+                raise ValueError("Enter an initial amount between $0.01 and $1,000,000,000 with up to two decimals")
+        except InvalidOperation as exc:
+            raise ValueError("Invalid starting capital") from exc
+        amount = float(capital)
+        new_account = f"group-{group}-{request_id}"
+        with self.store.connection(write=True) as db:
+            prior = db.execute("""
+                SELECT a.initial,c.previous_account FROM accounts a JOIN portfolio_cycles c ON c.account=a.id
+                WHERE a.id=?
+                """, (new_account,)).fetchone()
+            if prior is not None:
+                if (prior["initial"], prior["previous_account"]) != (amount, expected_account):
+                    raise ValueError("Initialization ID is already bound to a different request")
+            else:
+                account = self._portfolio_account(db, group)
+                if account != expected_account:
+                    raise ValueError("This portfolio has changed; reload and try again")
+                cash = db.execute("SELECT cash FROM accounts WHERE id=?", (account,)).fetchone()["cash"]
+                holdings = paper.account_positions(db, account)
+                with self.lock:
+                    now = time.time()
+                    equity = paper.mark(cash, holdings, self.books, now)
+                    marks = [(account, asset, self.books[asset].mid) for asset in holdings
+                             if paper.fresh(self.books.get(asset), now)]
+                db.executemany("INSERT INTO portfolio_cycle_marks VALUES (?,?,?)", marks)
+                db.execute("UPDATE portfolio_cycles SET archived_at=?,archived_equity=? WHERE account=?",
+                           (now, equity, account))
+                self.store.add_account(db, new_account, group, "portfolio", initial=amount)
+                db.execute("INSERT INTO portfolio_cycles(account,cohort,previous_account) VALUES (?,?,?)",
+                           (new_account, group, account))
+        return {"id": new_account, "initial": amount}
+
+    def portfolio_history(self, group, account=None):
+        with self.store.connection() as db:
+            if account is None:
+                return [dict(row) for row in db.execute("""
+                    SELECT a.id,a.initial,a.cash,c.archived_at,c.archived_equity,
+                        (SELECT count(*) FROM fills WHERE account=a.id) AS fills,
+                        (SELECT coalesce(sum(basis),0) FROM positions WHERE account=a.id) AS invested
+                    FROM portfolio_cycles c JOIN accounts a ON a.id=c.account
+                    WHERE c.cohort=? AND c.archived_at IS NOT NULL ORDER BY c.archived_at DESC
+                    """, (group,))]
+            if db.execute("SELECT 1 FROM portfolio_cycles WHERE account=? AND cohort=? AND archived_at IS NOT NULL",
+                          (account, group)).fetchone() is None:
+                raise ValueError("Archived portfolio not found")
+            return {
+                "positions": [dict(holding) for holding in paper.account_positions(db, account).values()],
+                "fills": [dict(row) for row in db.execute(
+                    "SELECT * FROM fills WHERE account=? ORDER BY at DESC LIMIT 50", (account,))],
+            }
+
+    def entry_pnl(self, group, account, page):
+        if page < 1:
+            raise ValueError("Invalid trade page")
+        with self.store.connection() as db:
+            info = db.execute("""
+                SELECT a.kind,c.archived_at FROM accounts a LEFT JOIN portfolio_cycles c ON c.account=a.id
+                WHERE a.cohort=? AND a.id=?
+                """, (group, account)).fetchone()
+            if info is None:
+                raise ValueError("Trading account not found")
+            fills = db.execute("SELECT * FROM fills WHERE account=? ORDER BY rowid", (account,)).fetchall()
+            automated_entries = {entry: (strategy, frame) for entry, strategy, frame in db.execute(
+                "SELECT entry_id,strategy,timeframe FROM portfolio_auto_decisions WHERE account=? AND entry_id IS NOT NULL",
+                (account,))}
+            if info["archived_at"] is not None:
+                as_of = info["archived_at"]
+                marks = dict(db.execute("SELECT asset,mark FROM portfolio_cycle_marks WHERE account=?", (account,)))
+            else:
+                books = self.book_map()
+                as_of = time.time()
+                marks = {symbol: book.mid for symbol, book in books.items() if paper.fresh(book, as_of)}
+        rows = trade_pnl.entries(fills, marks, as_of, automated_entries)
+        size = 25
+        page = min(page, max(1, (len(rows) + size - 1) // size))
+        return {"entries": rows[(page - 1) * size:page * size], "total": len(rows), "page": page, "limit": size,
+                "archived": info["archived_at"] is not None, "comparison": info["kind"] == "strategy"}
+
+    def manual(self, group, asset, side, amount, request_id, expected_account=None):
         if not self.enabled(group):
             raise ValueError("This group is not enabled for paper execution")
         if asset not in m.GROUPS[group]:
             raise ValueError("Asset is outside this group")
         with self.store.connection(write=True) as db:
+            account = self._portfolio_account(db, group)
+            previous_fill = db.execute("""
+                SELECT f.account FROM fills f JOIN portfolio_cycles c ON c.account=f.account
+                WHERE f.id=? AND c.cohort=? AND (? IS NULL OR f.account=?)
+                """, (request_id, group, expected_account, expected_account)).fetchone()
+            if previous_fill:
+                account = previous_fill["account"]
+            elif expected_account is not None and expected_account != account:
+                raise ValueError("This portfolio has changed; reload and try again")
+            elif self.portfolio_auto.lot(db, account, asset):
+                raise ValueError("Use full close to exit a position managed by portfolio automation")
             with self.lock:
-                return paper.order(db, f"group-{group}", m.GROUPS[group], asset, side, amount,
+                return paper.order(db, account, m.GROUPS[group], asset, side, amount,
                                    self.books, request_id, correlations=self.correlation_cache.get(group))
+
+    def close_position(self, group, account, asset, quantity, request_id):
+        if not self.enabled(group) or asset not in m.GROUPS[group]:
+            raise ValueError("This market is not available to close")
+        close_id = f"close/{request_id}"
+        with self.store.connection(write=True) as db:
+            row = db.execute("SELECT cohort,kind,asset FROM accounts WHERE id=?", (account,)).fetchone()
+            if row is None or row["cohort"] != group or (row["kind"] == "strategy" and row["asset"] != asset):
+                raise ValueError("The position is outside this account")
+            already_filled = db.execute("SELECT 1 FROM fills WHERE id=?", (close_id,)).fetchone()
+            if row["kind"] == "portfolio" and account != self._portfolio_account(db, group) and not already_filled:
+                raise ValueError("This portfolio has changed; reload and try again")
+            if row["kind"] == "strategy":
+                control = db.execute("SELECT paused FROM strategy_control WHERE cohort=?", (group,)).fetchone()
+                if not already_filled and not (control and control["paused"]):
+                    raise ValueError("Pause this group before closing a strategy position")
+            with self.lock:
+                fill = paper.order(db, account, m.GROUPS[group], asset, "sell", 0, self.books, close_id,
+                                   close_qty=float(quantity))
+                if not already_filled:
+                    self.portfolio_auto.forget(db, account, asset)
+                return fill
 
     def state(self, group):
         now = time.time()
         with self.lock:
             books, errors = dict(self.books), dict(self.errors)
             correlation = self.correlation_cache.get(group, {})
-        account = f"group-{group}"
         with self.store.connection() as db:
+            account = self._portfolio_account(db, group)
+            archives = [dict(row) for row in db.execute("""
+                SELECT account,archived_at FROM portfolio_cycles WHERE cohort=? AND archived_at IS NOT NULL
+                ORDER BY archived_at DESC
+                """, (group,))]
+            archive_count = len(archives)
             root = dict(db.execute("SELECT * FROM accounts WHERE id=?", (account,)).fetchone())
             positions = paper.account_positions(db, account)
             equity = paper.mark(root["cash"], positions, books, now)
             root["equity"] = equity
+            root["invested"] = sum(p["basis"] for p in positions.values())
+            buy_capacity = {}
+            if self.enabled(group):
+                for asset in m.GROUPS[group]:
+                    buy_capacity[asset] = ({"maximum": 0, "reason": "managed"} if self.portfolio_auto.lot(db, account, asset)
+                                           else paper.buy_capacity(root, positions, asset, books, now, correlation))
+            controls = {row["cohort"]: bool(row["paused"]) for row in db.execute("SELECT * FROM strategy_control")}
+            strategies_ready = any(catalog.strategy_state(key) == "enabled" for key in catalog.CATALOG)
+            automation = {
+                "available": group == "C" or self.enabled(group),
+                "configured": group == "C" or strategies_ready,
+                "paused": controls.get(group, False),
+                "any_running": any((item == "C" or (strategies_ready and self.enabled(item)))
+                                   and not controls.get(item, False) for item in m.GROUPS),
+            }
+            portfolio_auto = self.portfolio_auto.snapshot(db, group, account, self.enabled(group),
+                                                          controls.get(group, False), equity, root["cash"])
             root["return"] = equity / root["initial"] - 1 if equity is not None else None
             cost = db.execute("SELECT coalesce(sum(fee),0),coalesce(sum(slip),0) FROM fills WHERE account=?",
                               (account,)).fetchone()
@@ -259,7 +487,7 @@ class Service:
                 value = 0.0 if holding is None else (holding["qty"] * books[asset].mid if fresh_asset(books, asset, now) else None)
                 basis = holding["basis"] if holding else 0
                 root["positions"].append({"asset": asset, "value": value, "qty": holding["qty"] if holding else 0,
-                                          "pnl": None if value is None else item["realized"] + value - basis,
+                                          "invested": basis, "pnl": None if value is None else item["realized"] + value - basis,
                                           "weight": value / equity if equity and value is not None else None})
             curve = [list(r) for r in reversed(db.execute(
                 "SELECT ts,value FROM equity WHERE account=? ORDER BY ts DESC LIMIT 600", (account,)).fetchall())]
@@ -270,17 +498,22 @@ class Service:
                 ) d ON d.ts=e.ts WHERE e.account=? ORDER BY e.ts
                 """, (account, account))]
             candidates = [dict(r) for r in db.execute("""
-                SELECT a.id,a.strategy,a.version,a.asset,a.timeframe,a.cash,a.max_dd,a.halt,
+                SELECT a.id,a.strategy,a.version,a.asset,a.timeframe,a.cash,a.initial,a.max_dd,a.halt,
                    (SELECT count(*) FROM fills f WHERE f.account=a.id) AS fills,
                    (SELECT d.status FROM decisions d WHERE d.account=a.id ORDER BY d.bar_end DESC LIMIT 1) AS status
                 FROM accounts a WHERE a.cohort=? AND a.kind='strategy' ORDER BY a.id
                 """, (group,))]
             for candidate in candidates:
-                value = paper.mark(candidate["cash"], paper.account_positions(db, candidate["id"]), books, now)
-                candidate["return"] = value / 10_000 - 1 if value is not None else None
+                holdings = paper.account_positions(db, candidate["id"])
+                value = paper.mark(candidate["cash"], holdings, books, now)
+                candidate["invested"] = sum(p["basis"] for p in holdings.values())
+                holding = holdings.get(candidate["asset"])
+                candidate["qty"] = holding["qty"] if holding else 0
+                candidate["return"] = value / candidate["initial"] - 1 if value is not None else None
             trades = [dict(r) for r in db.execute(
                 "SELECT * FROM fills WHERE account=? ORDER BY at DESC LIMIT 50", (account,))]
             discovery = [dict(r) for r in db.execute("SELECT * FROM discovery ORDER BY last_seen DESC LIMIT 50")]
+            dex_watch = dex_research.snapshot(db, now) if group == "C" else None
             experiments = []
             for row in db.execute("SELECT id,state,created,plan,content_hash,validation,final FROM experiments ORDER BY created DESC"):
                 plan = json.loads(row["plan"])
@@ -292,7 +525,10 @@ class Service:
                                     "fingerprint": row["content_hash"][:12]})
         return {"group": group, "account": root, "curve": curve, "sharpe": research.daily_sharpe(days),
                 "correlations": correlation, "paper_enabled": self.enabled(group),
-                "candidates": candidates, "fills": trades, "discovery": discovery,
+                "automation": automation, "portfolio_auto": portfolio_auto, "taker_fee": paper.KRAKEN_TAKER,
+                "buy_capacity": buy_capacity, "maximum_weights": {"asset": paper.MAX_ASSET_WEIGHT,
+                    "gross": paper.MAX_GROSS_WEIGHT, "correlated": paper.MAX_CORRELATED_WEIGHT}, "archive_count": archive_count, "archives": archives,
+                "candidates": candidates, "fills": trades, "discovery": discovery, "dex_watch": dex_watch,
                 "experiments": experiments, "timeframes": list(m.FRAMES),
                 "catalog": [{"name": name, "id": key, "state": catalog.strategy_state(key), "requires": deps}
                             for key, (name, deps) in catalog.CATALOG.items()],

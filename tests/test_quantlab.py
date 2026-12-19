@@ -42,6 +42,19 @@ class QuantLabTests(unittest.TestCase):
         reopened = Service(self.store.path)
         self.assertEqual(len(reopened.state("A")["fills"]), 2)
 
+    def test_buy_capacity_matches_order_limit_and_counts_existing_exposure(self):
+        account = self.service.initialize_portfolio("A", "group-A", 1000, "capacity-test")["id"]
+        capacity = self.service.state("A")["buy_capacity"]["BTC"]
+        self.assertEqual(capacity["reason"], "asset")
+        self.assertTrue(349 < capacity["maximum"] < 350)
+        with self.assertRaisesRegex(ValueError, "asset exposure"):
+            self.service.manual("A", "BTC", "buy", capacity["maximum"] + .01, "over", account)
+        self.service.manual("A", "BTC", "buy", capacity["maximum"], "bound", account)
+        self.assertEqual(self.service.state("A")["buy_capacity"]["BTC"]["maximum"], 0)
+        self.book("BTC", age=13)
+        self.assertEqual(self.service.state("A")["buy_capacity"]["ETH"],
+                         {"maximum": None, "reason": "valuation"})
+
     def test_policy_and_drawdown(self):
         for cohort, asset, amount, message in (
             ("A", "XRP", 100, "outside"), ("C", "SOL", 100, "not enabled"),
@@ -92,6 +105,91 @@ class QuantLabTests(unittest.TestCase):
         self.assertEqual(first["account"]["cash"], 10_000)
         self.assertEqual(self.service.state("B")["account"]["cash"], 10_000)
         self.assertEqual(self.service.state("C")["account"]["cash"], 10_000)
+
+    def test_account_invested_and_full_close_with_small_remaining_value(self):
+        bought = self.service.manual("A", "BTC", "buy", 10, "buy-for-close")
+        view = self.service.state("A")["account"]
+        self.assertAlmostEqual(view["invested"], 10 + bought["fee"])
+        self.assertAlmostEqual(view["cash"], 10_000 - view["invested"])
+        self.assertEqual(view["positions"][0]["invested"], view["invested"])
+        self.book("BTC", mid=80)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.service.close_position("A", "group-A", "BTC", bought["qty"] * 2, "close")
+        filled = self.service.close_position("A", "group-A", "BTC", bought["qty"], "close")
+        self.assertEqual(filled["qty"], bought["qty"])
+        self.assertLess(filled["amount"], paper.MIN_TICKET)
+        self.assertEqual(filled, self.service.close_position("A", "group-A", "BTC", bought["qty"], "close"))
+        self.assertEqual(self.service.state("A")["account"]["invested"], 0)
+
+    def test_automation_pause_persists_and_does_not_block_manual_orders(self):
+        end = int(time.time()) // 60 * 60
+        bars = [markets.Bar(end - i * 60, 100, 101, 99, 100, 10) for i in (2,1)]
+        player = algorithms.Strategy("test", 2, lambda _: .1)
+        self.service.set_strategy_paused("A", True)
+        with patch.dict(algorithms.STRATEGIES, {"momentum": player}):
+            self.service.run_strategy("A", "BTC", "momentum", "1m", bars)
+            self.assertFalse(self.service.state("A")["candidates"])
+            self.assertTrue(self.service.state("A")["automation"]["paused"])
+            self.assertFalse(self.service.state("B")["automation"]["paused"])
+            self.assertTrue(Service(self.store.path).state("A")["automation"]["paused"])
+            self.service.manual("A", "BTC", "buy", 50, "manual-while-paused")
+            self.service.set_strategy_paused("all", True)
+            self.assertFalse(self.service.state("A")["automation"]["any_running"])
+            self.service.set_strategy_paused("A", False)
+            with self.store.connection() as db:
+                self.assertFalse(self.service._can_run_strategy(db, "A", end))
+                self.assertTrue(self.service._can_run_strategy(db, "A", time.time() + 60))
+
+    def test_strategy_position_requires_pause_and_stays_separate_from_group(self):
+        with self.store.connection(write=True) as db:
+            self.store.add_account(db, "strategy-test", "A", "strategy", "momentum", "test", "BTC", "1m")
+            filled = paper.order(db, "strategy-test", ("BTC",), "BTC", "buy", 100,
+                                 self.service.book_map(), "buy-strategy")
+        with self.assertRaisesRegex(ValueError, "Pause this group"):
+            self.service.close_position("A", "strategy-test", "BTC", filled["qty"], "close-strategy")
+        self.service.set_strategy_paused("A", True)
+        closed = self.service.close_position("A", "strategy-test", "BTC", filled["qty"], "close-strategy")
+        self.assertEqual(closed["account"], "strategy-test")
+        view = self.service.state("A")
+        self.assertEqual(view["account"]["cash"], 10_000)
+        self.assertEqual(view["candidates"][0]["invested"], 0)
+
+    def test_custom_initialization_archives_positions_and_is_idempotent(self):
+        bought = self.service.manual("A", "BTC", "buy", 100, "pre-reset-buy", "group-A")
+        new = self.service.initialize_portfolio("A", "group-A", "2500.25", "new-round")
+        current = self.service.state("A")
+        self.assertEqual(current["account"]["id"], new["id"])
+        self.assertEqual(current["account"]["cash"], 2500.25)
+        self.assertEqual(current["account"]["initial"], 2500.25)
+        self.assertEqual(current["account"]["invested"], 0)
+        self.assertEqual(current["account"]["max_dd"], 0)
+        self.assertEqual(current["fills"], [])
+        self.assertEqual(current["archive_count"], 1)
+        restored = Service(self.store.path)
+        self.assertEqual(restored.state("A")["account"]["id"], new["id"])
+        archive = restored.portfolio_history("A")
+        self.assertEqual([item["id"] for item in archive], ["group-A"])
+        self.assertEqual(archive[0]["fills"], 1)
+        details = restored.portfolio_history("A", "group-A")
+        self.assertEqual(details["positions"][0]["qty"], bought["qty"])
+        self.assertEqual(details["fills"][0], bought)
+        self.assertEqual(self.service.initialize_portfolio("A", "group-A", 2500.25, "new-round"), new)
+        self.assertEqual(self.service.manual("A", "BTC", "buy", 100, "pre-reset-buy", "group-A"), bought)
+        for action in (
+            lambda: self.service.initialize_portfolio("A", "group-A", 3500, "stale-init"),
+            lambda: self.service.manual("A", "BTC", "buy", 100, "stale-order", "group-A"),
+            lambda: self.service.close_position("A", "group-A", "BTC", bought["qty"], "stale-close"),
+        ):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                action()
+        self.assertEqual(restored.state("B")["account"]["initial"], 10_000)
+
+    def test_rejects_invalid_initial_capital(self):
+        for amount in ("0", "-50", "0.001", "nan", "Infinity", "1000000000.01"):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                self.service.initialize_portfolio("A", "group-A", amount, "invalid")
+        self.assertEqual(self.service.state("A")["account"]["id"], "group-A")
+        self.assertEqual(self.service.portfolio_history("A"), [])
 
     def test_matrix_freeze_no_future_rows_and_holdout_once(self):
         step = 60

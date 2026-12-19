@@ -2,7 +2,10 @@
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from .dex_research import SCHEMA as DEX_RESEARCH_SCHEMA
+from .futures_paper import SCHEMA as FUTURES_SCHEMA
 from .markets import Bar, FRAMES, GROUPS
+from .portfolio_auto import SCHEMA as PORTFOLIO_AUTO_SCHEMA
 
 START_CASH = 10_000.0
 SCHEMA = """
@@ -11,6 +14,16 @@ CREATE TABLE IF NOT EXISTS accounts (
  strategy TEXT, version TEXT, asset TEXT, timeframe TEXT, cash REAL NOT NULL,
  initial REAL NOT NULL, peak REAL NOT NULL, max_dd REAL NOT NULL DEFAULT 0,
  halt INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS portfolio_cycles (
+ account TEXT PRIMARY KEY REFERENCES accounts, cohort TEXT NOT NULL,
+ previous_account TEXT REFERENCES accounts, archived_at REAL, archived_equity REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS portfolio_current
+ ON portfolio_cycles(cohort) WHERE archived_at IS NULL;
+CREATE TABLE IF NOT EXISTS portfolio_cycle_marks (
+ account TEXT NOT NULL REFERENCES portfolio_cycles(account), asset TEXT NOT NULL, mark REAL NOT NULL,
+ PRIMARY KEY(account,asset)
 );
 CREATE TABLE IF NOT EXISTS positions (
  account TEXT REFERENCES accounts, asset TEXT, qty REAL NOT NULL, basis REAL NOT NULL,
@@ -34,6 +47,9 @@ CREATE TABLE IF NOT EXISTS equity (
 CREATE TABLE IF NOT EXISTS decisions (
  account TEXT REFERENCES accounts, bar_end INTEGER, status TEXT NOT NULL,
  PRIMARY KEY (account, bar_end)
+);
+CREATE TABLE IF NOT EXISTS strategy_control (
+ cohort TEXT PRIMARY KEY, paused INTEGER NOT NULL, resume_after REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS discovery (
  pair TEXT PRIMARY KEY, mint TEXT NOT NULL, symbol TEXT NOT NULL, dex TEXT NOT NULL,
@@ -61,7 +77,7 @@ class Store:
         setup = sqlite3.connect(str(self.path), timeout=15)
         try:
             setup.execute("PRAGMA journal_mode=WAL")
-            setup.executescript(SCHEMA)
+            setup.executescript(SCHEMA + PORTFOLIO_AUTO_SCHEMA + DEX_RESEARCH_SCHEMA + FUTURES_SCHEMA)
         finally:
             setup.close()
         with self.connection(write=True) as db:
@@ -72,8 +88,24 @@ class Store:
             ):
                 if column not in columns:
                     db.execute(f"ALTER TABLE fills ADD COLUMN {column} {datatype}")
+            for table, additions in (
+                ("portfolio_auto_settings", (("capital_budget", "REAL"), ("startup_bar", "INTEGER"),
+                                             ("timeframe", "TEXT NOT NULL DEFAULT '1h'"))),
+                ("portfolio_auto_lots", (("strategy", "TEXT NOT NULL DEFAULT 'momentum'"),
+                                         ("timeframe", "TEXT NOT NULL DEFAULT '1h'"), ("last_signal_bar", "INTEGER"))),
+                ("portfolio_auto_decisions", (("strategy", "TEXT"), ("entry_id", "TEXT REFERENCES fills(id)"),
+                                              ("timeframe", "TEXT NOT NULL DEFAULT '1h'"))),
+                ("futures_account", (("cycle", "TEXT NOT NULL DEFAULT 'original'"),)),
+                ("futures_lots", (("cycle", "TEXT NOT NULL DEFAULT 'original'"),)),
+            ):
+                columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                for column, datatype in additions:
+                    if column not in columns:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {datatype}")
             for group in GROUPS:
-                self.add_account(db, f"group-{group}", group, "portfolio")
+                account = f"group-{group}"
+                self.add_account(db, account, group, "portfolio")
+                db.execute("INSERT OR IGNORE INTO portfolio_cycles(account,cohort) VALUES (?,?)", (account, group))
 
     @contextmanager
     def connection(self, write=False):
@@ -91,12 +123,13 @@ class Store:
             db.close()
 
     @staticmethod
-    def add_account(db, account, group, kind, strategy=None, version=None, asset=None, frame=None):
+    def add_account(db, account, group, kind, strategy=None, version=None, asset=None, frame=None,
+                    initial=START_CASH):
         db.execute("""
             INSERT OR IGNORE INTO accounts
             (id,cohort,kind,strategy,version,asset,timeframe,cash,initial,peak,created)
             VALUES (?,?,?,?,?,?,?,?,?,?,strftime('%s','now'))
-            """, (account, group, kind, strategy, version, asset, frame, START_CASH, START_CASH, START_CASH))
+            """, (account, group, kind, strategy, version, asset, frame, initial, initial, initial))
 
     def save_bars(self, venue, asset, frame, bars):
         rows = []

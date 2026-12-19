@@ -12,7 +12,8 @@ from .store import Store
 
 STATIC = Path(__file__).parent / "static"
 FILES = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-         "/app.js": ("app.js", "application/javascript")}
+         "/app.js": ("app.js", "application/javascript"), "/futures": ("futures.html", "text/html"),
+         "/futures.js": ("futures.js", "application/javascript")}
 
 
 def serve(path, port, group_b):
@@ -71,19 +72,42 @@ def serve(path, port, group_b):
             if url.path in FILES:
                 name, mime = FILES[url.path]
                 self.respond((STATIC / name).read_bytes(), mime)
-            elif url.path in ("/api/state", "/api/quotes", "/api/market-series"):
+            elif url.path == "/api/futures-state":
+                self.json(service.futures.snapshot())
+            elif url.path == "/api/futures-history":
+                try:
+                    self.json(service.futures.history(parse_qs(url.query).get("cycle", [None])[0]))
+                except ValueError as exc:
+                    self.json({"error": str(exc)}, 404)
+            elif url.path in ("/api/state", "/api/quotes", "/api/market-series", "/api/paper-history", "/api/paper-trade-pnl"):
                 query = parse_qs(url.query)
                 group = query.get("group", ["A"])[0]
+                if url.path == "/api/state" and group == "D":
+                    self.json(service.futures.snapshot())
+                    return
                 if group not in markets.GROUPS:
                     self.json({"error": "Unknown group"}, 400)
                     return
                 if url.path == "/api/quotes":
-                    self.quote_events(group)
+                    if query.get("snapshot") == ["1"]:
+                        self.json(service.quotes(group))
+                    else:
+                        self.quote_events(group)
                 elif url.path == "/api/market-series":
                     try:
                         self.json(service.market_series(group, query.get("asset", [""])[0]))
                     except ValueError as exc:
                         self.json({"error": str(exc)}, 400)
+                elif url.path == "/api/paper-trade-pnl":
+                    try:
+                        self.json(service.entry_pnl(group, query.get("account", [""])[0], int(query.get("page", ["1"])[0])))
+                    except ValueError as exc:
+                        self.json({"error": str(exc)}, 400)
+                elif url.path == "/api/paper-history":
+                    try:
+                        self.json(service.portfolio_history(group, query.get("account", [None])[0]))
+                    except ValueError as exc:
+                        self.json({"error": str(exc)}, 404)
                 else:
                     self.json(service.state(group))
             else:
@@ -92,7 +116,9 @@ def serve(path, port, group_b):
         def do_POST(self):
             if not self.local():
                 return
-            if self.path != "/api/paper-order":
+            if self.path not in ("/api/paper-order", "/api/paper-close", "/api/paper-automation",
+                                 "/api/paper-initialize", "/api/paper-auto-settings", "/api/futures-settings",
+                                 "/api/futures-order", "/api/futures-close", "/api/futures-initialize"):
                 self.json({"error": "Unknown path"}, 404)
                 return
             origin = self.headers.get("Origin")
@@ -106,10 +132,37 @@ def serve(path, port, group_b):
                 if not 1 <= length <= 4096:
                     raise ValueError("Invalid request size")
                 request = json.loads(self.rfile.read(length))
+                if self.path == "/api/futures-settings":
+                    self.json(service.futures.configure(request["enabled"],request["budget"],request["risk"],request.get("cycle")))
+                    return
+                if self.path == "/api/paper-automation":
+                    self.json(service.set_strategy_paused(request["group"], request["paused"]))
+                    return
+                if self.path == "/api/paper-auto-settings":
+                    self.json(service.portfolio_auto.configure(request["group"], request["account"],
+                                                              request["enabled"], request["risk_pct"],
+                                                              request.get("capital_budget"), request.get("start_now", False),
+                                                              request.get("timeframe")))
+                    return
                 if not re.fullmatch(r"[A-Za-z0-9-]{16,80}", request["request_id"]):
                     raise ValueError("Invalid request ID")
-                self.json(service.manual(request["group"], request["asset"], request["side"],
-                                         request["amount"], request["request_id"]))
+                if self.path == "/api/futures-order":
+                    self.json(service.futures.enter(request["asset"],request["direction"],request["request_id"],
+                                                    amount=float(request["amount"]),cycle=request.get("cycle")))
+                elif self.path == "/api/futures-close":
+                    self.json(service.futures.close(request["lot"],request["request_id"]))
+                elif self.path == "/api/futures-initialize":
+                    self.json(service.futures.initialize(request["initial"],request["cycle"],request["request_id"],
+                                                         close_open=request.get("close_open",False)))
+                elif self.path == "/api/paper-initialize":
+                    self.json(service.initialize_portfolio(request["group"], request["account"], request["initial"],
+                                                           request["request_id"]))
+                elif self.path == "/api/paper-close":
+                    self.json(service.close_position(request["group"], request["account"], request["asset"],
+                                                     request["quantity"], request["request_id"]))
+                else:
+                    self.json(service.manual(request["group"], request["asset"], request["side"],
+                                             request["amount"], request["request_id"], request.get("account")))
             except (KeyError, TypeError, ValueError) as exc:
                 self.json({"error": str(exc)}, 400)
 

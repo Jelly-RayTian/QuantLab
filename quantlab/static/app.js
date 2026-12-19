@@ -18,10 +18,29 @@ let state;
 let experiment = '';
 let refreshing = false;
 let pendingOrder = null;
+let pendingAutomation = false;
+let closePlan = null;
+let pendingClose = false;
+let stateVersion = 0;
+let setupPlan = null;
+let pendingSetup = false;
+let historyEntries = [];
+let historyVersion = 0;
+let portfolioPending = false;
+let portfolioRiskAccount = '';
+let portfolioSettingsEdited = false;
+let portfolioFollowRisk = false;
+let tradeAccount = '';
+let tradePage = 1;
+let tradeVersion = 0;
 let stream;
 let quotePacket;
+let quoteSnapshot;
+let snapshotRequest;
+let snapshotSeen = 0;
 let streamSeen = 0;
 let streamFailed = false;
+const quoteTransportWindow = 1800;
 let view = 'paper';
 let selectedAsset = 'BTC';
 let chartMode = 'market';
@@ -83,7 +102,16 @@ function table(id, columns, rows, empty) {
     const tr = body.insertRow();
     for (const value of entry) {
       const td = tr.insertCell();
-      if (Array.isArray(value)) {
+      if (value?.close) {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'control-button quiet';
+        action.textContent = value.allowed ? '模拟平仓' : '先暂停本组';
+        action.setAttribute('aria-label', value.asset + ' ' + action.textContent);
+        action.disabled = !value.allowed;
+        action.addEventListener('click', () => showClose(value));
+        td.append(action);
+      } else if (Array.isArray(value)) {
         td.textContent = value[0];
         td.className = value[1];
       } else td.textContent = value;
@@ -146,6 +174,7 @@ function selectAsset(asset) {
   $('asset').value = asset;
   for (const [key, card] of cardNodes) card.button.setAttribute('aria-pressed', String(key === asset));
   selectChart('market');
+  orderPreview();
   refreshQuoteDisplay();
 }
 
@@ -182,20 +211,31 @@ function drawSpark(card) {
 
 function refreshQuoteDisplay() {
   if (group === 'C') return;
-  const packet = quotePacket?.group === group ? quotePacket : null;
-  const pushing = packet && performance.now() - streamSeen < 1800;
+  const now = performance.now();
+  const streaming = quotePacket?.group === group && now - streamSeen < quoteTransportWindow;
+  const polling = !streaming && quoteSnapshot?.group === group && now - snapshotSeen < quoteTransportWindow;
+  const active = streaming || polling;
+  const packet = streaming ? quotePacket : polling ? quoteSnapshot : quotePacket || quoteSnapshot;
+  const elapsed = (now - (streaming ? streamSeen : snapshotSeen)) / 1000;
   const rows = packet?.markets || [];
-  const live = rows.filter((row) => pushing && row.fresh);
+  const live = rows.filter(row => active && row.fresh &&
+    packet.at - Math.min(row.event_at, row.seen) + elapsed <= (packet.book_max_age ?? 12));
+  const verified = new Set(live.map(row => row.asset));
+  const watched = state?.portfolio_auto.validated_assets || [];
+  const waiting = watched.filter(asset => !verified.has(asset));
+  text('portfolio-market-health', !watched.length ? '' : !active ? '页面在恢复行情连接。'
+    : waiting.length ? '策略等待有效盘口 · ' + waiting.join(' · ')
+    : '策略盘口已校验 · ' + watched.length + '/' + watched.length);
   if (packet && !packet.enabled) connection('本组待启用', 'waiting');
-  else if (live.length) connection('盘口在线 ' + live.length + '/' + assetGroups[group].length, 'live');
-  else if (streamFailed || packet?.error || packet && !pushing) connection('行情连接中断', 'offline', packet?.error || '');
+  else if (live.length) connection('盘口在线 ' + live.length + '/' + assetGroups[group].length + (polling ? ' · 轮询' : ''), 'live');
+  else if (packet?.error || (!active && (streamFailed || packet))) connection('行情连接中断', 'offline', packet?.error || '');
   else connection(rows.some((row) => row.seen) ? '等待新盘口' : '同步 Kraken 盘口', 'waiting');
   for (const row of rows) {
     const card = cardNodes.get(row.asset);
     if (!card) continue;
-    const fresh = pushing && row.fresh;
+    const fresh = verified.has(row.asset);
     card.button.dataset.stale = String(!fresh);
-    card.meta.textContent = fresh ? '中间价' : row.seen ? '盘口过期' : '等待已校验盘口';
+    card.meta.textContent = fresh ? '中间价' : !active ? '页面行情重连中' : row.seen ? '盘口过期' : '等待已校验盘口';
     card.value.textContent = fresh ? usd(row.mid) : '—';
     if (fresh && row.event_at !== card.lastEvent) {
       if (card.lastMid !== null && usd(row.mid) !== usd(card.lastMid)) {
@@ -216,20 +256,42 @@ function refreshQuoteDisplay() {
       sizeCanvas(card.spark);
     }
   }
-  $('submit-order').disabled = pendingOrder !== null || !live.some((row) => row.asset === $('asset').value);
+  $('submit-order').disabled = !state || pendingOrder !== null || !live.some((row) => row.asset === $('asset').value);
   text('market-title', '盘口与延迟');
   text('market-note', 'Kraken Spot · WebSocket v2 · 事件及接收时间均为多伦多时间 · 时差含时钟偏差');
-  if (!pushing) {
+  if (!active) {
     table('market', [], [], '等待浏览器收到已校验的 Kraken 盘口。');
     return;
   }
   table('market', ['交易对','买一 USD','卖一 USD','中间价 USD','价差 bps','交易所事件','本机接收','接收时差 ms','状态'],
     rows.map((r) => [
-      r.asset + ' / USD', r.fresh ? price(r.bid) : '—', r.fresh ? price(r.ask) : '—',
-      r.fresh ? price(r.mid) : '—', r.fresh ? number(r.spread_bps) : '—',
+      r.asset + ' / USD', verified.has(r.asset) ? price(r.bid) : '—', verified.has(r.asset) ? price(r.ask) : '—',
+      verified.has(r.asset) ? price(r.mid) : '—', verified.has(r.asset) ? number(r.spread_bps) : '—',
       preciseAt(r.event_at), preciseAt(r.seen), number(r.latency_ms),
-      r.fresh ? ['已校验','positive'] : r.seen ? ['过期','negative'] : ['待同步','']
+      verified.has(r.asset) ? ['已校验','positive'] : r.seen ? ['过期','negative'] : ['待同步','']
     ]), '等待行情。');
+}
+
+async function refreshQuoteSnapshot() {
+  if (!stream || snapshotRequest === stream ||
+      (quotePacket?.group === group && performance.now() - streamSeen < quoteTransportWindow)) return;
+  const source = stream;
+  const started = performance.now();
+  snapshotRequest = source;
+  try {
+    const response = await fetch('/api/quotes?group=' + group + '&snapshot=1',
+      {cache:'no-store', signal:AbortSignal.timeout(1600)});
+    if (!response.ok) return;
+    const next = await response.json();
+    if (source !== stream || next.group !== group || performance.now() - started >= quoteTransportWindow) return;
+    quoteSnapshot = next;
+    snapshotSeen = started;
+  } catch {
+    // Keep showing the feed state while the next request retries.
+  } finally {
+    if (snapshotRequest === source) snapshotRequest = null;
+    if (source === stream) refreshQuoteDisplay();
+  }
 }
 
 function openQuoteStream() {
@@ -237,6 +299,8 @@ function openQuoteStream() {
   stream = null;
   streamFailed = false;
   quotePacket = null;
+  quoteSnapshot = null;
+  snapshotSeen = 0;
   streamSeen = 0;
   prepareCards();
   if (group === 'C') {
@@ -259,6 +323,7 @@ function openQuoteStream() {
     streamFailed = true;
     streamSeen = -Infinity;
     refreshQuoteDisplay();
+    refreshQuoteSnapshot();
   };
 }
 
@@ -398,41 +463,575 @@ function curve() {
   tooltip.classList.toggle('chart-hover-end', cursor >= width / 2);
 }
 
+function renderAutomation() {
+  const control = state?.automation;
+  const mode = !control?.available ? 'inactive' : control.paused ? 'paused' : control.configured ? 'running' : 'waiting';
+  const watchingDex = group === 'C';
+  text('automation-heading', watchingDex ? '链上数据控制' : '本组策略控制');
+  $('automation-status').dataset.mode = mode;
+  text('automation-status', !control ? '读取中'
+    : {inactive:'本组未启用', paused:'本组已暂停', waiting:'等待策略', running:'本组运行中'}[mode]);
+  text('automation-note', watchingDex ? '控制新池发现、收盘 K 线和公开报价采集。'
+    : mode === 'paused' ? '组合与独立策略的自动买卖均已暂停，持仓继续计价。'
+      : '控制本组组合与独立策略的自动买卖，包括自动止损。');
+  text('pause-group', watchingDex ? (mode === 'paused' ? '恢复 C 组采集' : '暂停 C 组采集')
+    : (mode === 'paused' ? '恢复本组' : '暂停本组'));
+  $('pause-group').disabled = pendingAutomation || !control?.available;
+  $('pause-all').disabled = pendingAutomation || !control?.any_running;
+}
+
+function exposureLabel(reason) {
+  const labels = {asset:'单币仓位', gross:'组合总仓位', correlated:'高相关币种合计仓位'};
+  const label = labels[reason];
+  const limit = state?.maximum_weights?.[reason];
+  return label && isNumber(limit) ? label + '上限 ' + (limit * 100).toFixed(0) + '%' : label;
+}
+
+function orderPreview() {
+  const buy = $('side').value === 'buy';
+  const amount = $('amount').valueAsNumber;
+  const rate = state?.taker_fee;
+  const asset = $('asset').value;
+  const capacity = state?.buy_capacity?.[asset];
+  const maximum = capacity?.maximum;
+  const over = buy && isNumber(maximum) && isNumber(amount) && amount > maximum;
+  const reasons = {cash:'剩余模拟现金不足', drawdown:'当前回撤已触发买入暂停', valuation:'部分持仓暂时无法估值',
+    book:'等待有效盘口', spread:'当前价差过大', depth:'可见盘口深度', managed:'该币种已有自动模拟持仓'};
+  $('buy-limit').hidden = !buy || !capacity;
+  $('buy-limit').classList.toggle('error', over);
+  $('use-buy-limit').disabled = !buy || !isNumber(maximum) || maximum < 10;
+  if (capacity) {
+    const detail = exposureLabel(capacity.reason) || reasons[capacity.reason] || '';
+    text('buy-limit-note', isNumber(maximum) && maximum >= 10 ? asset + ' 当前最多可买 ' + money(maximum) + '（估算）'
+      : !isNumber(maximum) ? detail : '当前无可用买入额度 · ' + detail);
+  }
+  $('submit-order').firstChild.textContent = buy ? '模拟买入 ' : '模拟卖出 ';
+  text('order-preview', !isNumber(amount) || amount < 10 ? '最低模拟名义金额 $10.00'
+    : over ? '金额超过当前买入额度。' + (exposureLabel(capacity.reason) ? '已触及' + exposureLabel(capacity.reason) + '。' : '')
+    : buy && isNumber(rate) ? '预计扣除 ' + money(amount * (1 + rate)) + '（含买入费）'
+    : '按实际成交额扣费结算');
+}
+
+$('use-buy-limit').addEventListener('click', () => {
+  const maximum = state?.buy_capacity?.[$('asset').value]?.maximum;
+  if (isNumber(maximum) && maximum >= 10) {
+    $('amount').value = maximum.toFixed(2);
+    if ($('order-result').classList.contains('error')) text('order-result', '');
+    orderPreview();
+  }
+});
+
+function closeAction(account, asset, position, allowed) {
+  return {close:true, account, asset, quantity:position.qty, invested:position.invested, allowed};
+}
+
+function showClose(action) {
+  closePlan = {group, asset:action.asset, account:action.account, quantity:action.quantity,
+    request_id:crypto.randomUUID()};
+  text('close-description', '将卖出全部 ' + px.format(action.quantity) + ' ' + action.asset +
+    ' · 当前投入 ' + money(action.invested));
+  $('close-error').hidden = true;
+  $('close-dialog').showModal();
+}
+
+async function paperRequest(path, input) {
+  const response = await fetch(path, {method:'POST',headers:{'Content-Type':'application/json','X-QuantLab':'paper'},
+    body:JSON.stringify(input)});
+  const result = await response.json();
+  if (!response.ok) {
+    const messages = {
+      'No fresh, eligible Kraken order book':'盘口已过期，等待新的 Kraken 报价后重试。',
+      'The position changed; reopen the confirmation to review it':'持仓已变化，请关闭窗口后重新确认。',
+      'Pause this group before closing a strategy position':'请先暂停本组自动模拟。',
+      'Spread exceeds 1%':'当前价差超过 1%，暂无法模拟成交。',
+      'Insufficient position or visible order book depth':'持仓或可见盘口深度不足。',
+      'Insufficient paper cash':'剩余模拟现金不足，请降低金额。',
+      'Order breaches the asset exposure limit':'模拟买入被拦截，超过' + (exposureLabel('asset') || '单币仓位上限') + '。可点「填入上限」。',
+      'Order breaches the gross exposure limit':'模拟买入被拦截，超过' + (exposureLabel('gross') || '组合总仓位上限') + '。可点「填入上限」。',
+      'Order breaches the correlated exposure limit':'模拟买入被拦截，超过' + (exposureLabel('correlated') || '高相关币种合计仓位上限') + '。可点「填入上限」。',
+      'Order breaches the asset or gross exposure limit':'模拟买入被拦截，超过单币或组合仓位上限。请查看当前可买额度。',
+      'Risk must be 0.01% to 100% with at most two decimals':'请输入 0.01 到 100 之间的百分比，最多两位小数。',
+      'Use full close to exit a position managed by portfolio automation':'该币种由组合自动模拟管理。可在持仓中使用模拟平仓。',
+      'This portfolio has changed; reload and try again':'当前组合已经切换，请刷新后再操作。',
+      'Enter an initial amount between $0.01 and $1,000,000,000 with up to two decimals':
+        '请输入 $0.01 到 $1,000,000,000 之间的金额，最多两位小数。',
+    };
+    const error = Error(messages[result.error] || result.error || '请求失败，请重试。');
+    error.rejected = true;
+    throw error;
+  }
+  return result;
+}
+
+function actionMessage(id, message, failed=false) {
+  const element = $(id);
+  element.hidden = !message;
+  element.classList.toggle('error', failed);
+  element.textContent = message;
+}
+
+async function setAutomation(target, paused) {
+  if (pendingAutomation) return;
+  const selected = group;
+  pendingAutomation = true;
+  actionMessage('automation-message', '正在更新…');
+  renderAutomation();
+  try {
+    const result = await paperRequest('/api/paper-automation', {group:target, paused});
+    stateVersion++;
+    if (selected === group) {
+      actionMessage('automation-message', result.groups.length > 1 ? '已暂停全部自动模拟。'
+        : result.paused ? '已暂停本组自动模拟。' : '已恢复本组自动模拟。');
+    }
+  } catch (error) {
+    if (selected === group) actionMessage('automation-message', error.message, true);
+  } finally {
+    pendingAutomation = false;
+    refresh();
+  }
+}
+
+function renderCapitalActions() {
+  $('setup-capital').disabled = !state || pendingSetup || pendingOrder !== null;
+  $('show-history').hidden = !state?.archive_count;
+}
+
+$('setup-capital').addEventListener('click', () => {
+  if (!state || pendingOrder) return;
+  setupPlan = {group, account:state.account.id};
+  text('setup-heading', group + ' 组设置起始资金');
+  text('setup-note', '新一轮以空仓开始。上一轮的持仓和成交可在「历史账本」查看。');
+  $('capital-amount').value = state.account.initial.toFixed(2);
+  actionMessage('setup-error', '');
+  $('capital-dialog').showModal();
+  $('capital-amount').select();
+});
+$('setup-cancel').addEventListener('click', () => $('capital-dialog').close());
+$('capital-dialog').addEventListener('cancel', event => {
+  if (pendingSetup) event.preventDefault();
+});
+$('capital-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (pendingSetup || !setupPlan) return;
+  const initial = $('capital-amount').value;
+  if (setupPlan.initial !== initial) {
+    setupPlan.initial = initial;
+    setupPlan.request_id = crypto.randomUUID();
+  }
+  pendingSetup = true;
+  const controls = ['capital-amount','setup-confirm','setup-cancel'];
+  for (const id of controls) $(id).disabled = true;
+  actionMessage('setup-error', '');
+  try {
+    const result = await paperRequest('/api/paper-initialize', setupPlan);
+    stateVersion++;
+    state = null;
+    tradeAccount = '';
+    tradeVersion++;
+    renderCapitalActions();
+    renderPortfolioAuto();
+    $('submit-order').disabled = true;
+    $('capital-dialog').close();
+    text('order-result', '');
+    actionMessage('close-status', '');
+    actionMessage('capital-status', '已开始新一轮模拟 · 起始资金 ' + money(result.initial));
+  } catch (error) {
+    actionMessage('setup-error', error.message, true);
+  } finally {
+    pendingSetup = false;
+    for (const id of controls) $(id).disabled = false;
+    refresh();
+  }
+});
+
+async function historyRequest(account) {
+  const path = '/api/paper-history?group=' + group + (account ? '&account=' + encodeURIComponent(account) : '');
+  const response = await fetch(path, {cache:'no-store'});
+  if (!response.ok) throw Error('历史账本读取失败，请重试。');
+  return response.json();
+}
+
+async function showArchive() {
+  const id = $('history-select').value;
+  const cycle = historyEntries.find(item => item.id === id);
+  if (!cycle) return;
+  const version = ++historyVersion;
+  text('history-status', '正在读取…');
+  text('history-summary', '起始资金 ' + money(cycle.initial) + ' · 归档现金 ' + money(cycle.cash) +
+    ' · 持仓成本 ' + money(cycle.invested) + ' · 归档净值 ' + money(cycle.archived_equity));
+  table('history-positions', [], [], '读取中…');
+  table('history-fills', [], [], '读取中…');
+  try {
+    const details = await historyRequest(id);
+    if (version !== historyVersion) return;
+    text('history-status', '已归档 · ' + cycle.fills + ' 笔模拟成交');
+    table('history-positions', ['币种','数量','持仓成本'], details.positions.map(p =>
+      [p.asset, px.format(p.qty), money(p.basis)]), '归档时为空仓。');
+    table('history-fills', ['时间','币种','方向','成交额','费用'], details.fills.map(f =>
+      [at(f.at), f.asset, f.side === 'buy' ? '买入' : '卖出', money(f.qty * f.price), money(f.fee)]), '暂无模拟成交。');
+  } catch (error) {
+    if (version === historyVersion) text('history-status', error.message);
+  }
+}
+
+$('show-history').addEventListener('click', async () => {
+  const version = ++historyVersion;
+  historyEntries = [];
+  text('history-heading', group + ' 组历史账本');
+  text('history-status', '正在读取…');
+  text('history-summary', '');
+  options($('history-select'), []);
+  table('history-positions', [], [], '读取中…');
+  table('history-fills', [], [], '读取中…');
+  $('history-dialog').showModal();
+  try {
+    const entries = await historyRequest();
+    if (version !== historyVersion) return;
+    historyEntries = entries;
+    options($('history-select'), entries.map((item, i) => [item.id, '归档 ' + at(item.archived_at) + ' ET · ' + money(item.initial) + ' · 第 ' + (entries.length - i) + ' 轮']));
+    if (entries.length) await showArchive();
+    else text('history-status', '暂无历史账本。');
+  } catch (error) {
+    if (version === historyVersion) text('history-status', error.message);
+  }
+});
+$('history-select').addEventListener('change', showArchive);
+$('history-dialog').addEventListener('close', () => { historyVersion++; });
+
+const portfolioStrategyNames = {
+  momentum:'动量', mean_reversion:'均值回归', trend_following:'趋势跟随',
+  volume_breakout:'放量突破', volatility_breakout:'波动突破',
+};
+const portfolioSteps = {'5m':300, '15m':900, '1h':3600};
+const portfolioRiskFormat = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2, maximumFractionDigits: 8, useGrouping: false,
+});
+
+function portfolioRecommendedRisk(model, input) {
+  if (!model?.risk_recommendation) return model?.recommended_risk_pct ?? null;
+  const {max_pct, max_loss, step} = model.risk_recommendation;
+  const capital = input.valueAsNumber;
+  if (!input.validity.valid || !isNumber(capital)) return max_pct;
+  const cap = Math.min(max_pct, max_loss * 100 / capital);
+  const units = Math.round(1 / Number(step));
+  return Math.floor(cap * units + 1e-8) / units;
+}
+
+function renderPortfolioAuto() {
+  const model = state?.portfolio_auto;
+  if (state && portfolioRiskAccount !== state.account.id) {
+    portfolioRiskAccount = state.account.id;
+    portfolioSettingsEdited = false;
+    portfolioFollowRisk = model?.risk_configured === false;
+  }
+  const capitalInput = $('portfolio-cash-budget');
+  const riskInput = $('portfolio-risk');
+  const timeframe = $('portfolio-timeframe');
+  const recommendation = $('portfolio-risk-recommendation');
+  const savedFrame = model?.timeframe || '1h';
+  const coverage = model?.validated_timeframes ?? {'1h':model?.validated_assets || []};
+  const frameOptions = Object.keys(portfolioSteps).filter(frame => coverage[frame]?.length || frame === '1h' || frame === savedFrame);
+  options(timeframe, frameOptions.map(frame => [frame, durations[frame] +
+    (coverage[frame]?.length ? ' · ' + coverage[frame].length + ' 币' : ' · 待验证')]));
+  if (model && !portfolioSettingsEdited) {
+    capitalInput.value = model.capital_budget ?? '';
+    riskInput.value = model.risk_pct;
+    timeframe.value = savedFrame;
+  }
+  const suggestedRisk = portfolioRecommendedRisk(model, capitalInput);
+  if (portfolioFollowRisk && suggestedRisk !== null) riskInput.value = portfolioRiskFormat.format(suggestedRisk);
+  const legacy = model?.enabled && !isNumber(model.capital_budget);
+  let mode = !model?.available ? 'inactive' : !model.enabled ? 'off' : model.group_paused ? 'paused' : 'active';
+  if (mode === 'active' && !legacy) {
+    if (!model.validated_assets.length) mode = 'waiting';
+    else if (model.startup_pending) mode = 'checking';
+  }
+  $('portfolio-auto-status').dataset.mode = mode;
+  text('portfolio-auto-status', !model ? '读取中' : {
+    inactive:'本组不可用', off:'未启动', paused:'本组已暂停', active:'运行中',
+    checking:'正在检查信号', waiting:'等待策略验证',
+  }[mode]);
+  text('portfolio-strategy-note', legacy ? '当前运行 1 小时动量 · 保存预算后切换到自动选策略' :
+    model?.validated_assets.length ? durations[savedFrame] + '可选策略覆盖 · ' + model.validated_assets.join(' · ') :
+    model?.available ? '等待本组 ' + durations[savedFrame] + '策略验证' : '自动选择有验证记录的策略');
+  text('portfolio-pool-total', money(model?.capital_budget));
+  text('portfolio-pool-used', money(model?.capital_used));
+  text('portfolio-pool-free', money(model?.capital_available));
+  const rate = riskInput.valueAsNumber;
+  const capital = capitalInput.valueAsNumber;
+  const equity = state?.account.equity;
+  text('portfolio-budget', '止损预算 ' + money(riskInput.validity.valid && capitalInput.validity.valid &&
+    isNumber(equity) && isNumber(capital) ? Math.min(capital, equity) * rate / 100 : null));
+  const riskDraft = Boolean(model?.risk_configured && rate !== model.risk_pct);
+  $('portfolio-saved-risk').dataset.draft = riskDraft;
+  text('portfolio-saved-risk', riskDraft ? '未保存 · 生效值 ' + portfolioRiskFormat.format(model.risk_pct) + '%' : '');
+  recommendation.textContent = suggestedRisk === null ? '用建议值' : '建议 ' + portfolioRiskFormat.format(suggestedRisk) + '%';
+  recommendation.disabled = portfolioPending || !model?.available;
+  riskInput.disabled = capitalInput.disabled = portfolioPending || !model?.available;
+  timeframe.disabled = portfolioPending || !model?.available;
+  text('portfolio-frame-note', timeframe.value !== savedFrame ? '未保存 · 当前 ' + durations[savedFrame]
+    : frameOptions.length > 1 ? '每根收盘后评估' : '短周期等待合格结果');
+  $('portfolio-start').disabled = portfolioPending || !model?.available;
+  text('portfolio-start', model?.enabled && !model.group_paused ? '保存预算和风险' : '启动自动模拟');
+  $('portfolio-check').hidden = !model?.enabled || model.group_paused || legacy || !model.validated_assets.length;
+  $('portfolio-check').disabled = portfolioPending || model?.startup_pending;
+  $('portfolio-start-scope').hidden = !model?.available || !model.group_paused;
+  $('portfolio-stop').hidden = !model?.enabled;
+  $('portfolio-stop').disabled = portfolioPending;
+  const warning = model?.lots.find(lot => lot.exit_error);
+  const latest = model?.latest;
+  const recent = model?.allocations || [];
+  const filled = recent.filter(item => item.status === 'bought');
+  const decisions = {
+    no_signal:'暂无买卖信号', holding:'继续持有', exit_requested:'策略已请求退出',
+    manual_holding:'已有手动持仓，本次跳过', below_minimum:'预算计算出的委托低于 $10',
+    bought:'已模拟买入', budget_used:'可分配预算不足', unavailable_window:'历史行情未通过数据检查',
+  };
+  let message = {
+    paused:'点「启动自动模拟」即可从这里恢复。',
+    checking:'正在评估最近收盘的 ' + durations[savedFrame] + '行情，有合格信号时使用当前盘口成交。',
+    waiting:'本组有合格的 ' + durations[savedFrame] + '验证结果后开始评估。',
+  }[mode] || '';
+  if (warning) message = warning.asset + ' 的自动退出等待合格盘口，仍可检查持仓。';
+  else if (!message && latest) {
+    message = '最近评估 · ' + at(latest.bar_end);
+    if (filled.length) message += ' · 已模拟买入 ' + filled.length + ' 笔';
+    else if (recent.some(item => item.status === 'no_signal') &&
+             recent.every(item => ['no_signal', 'manual_holding', 'holding'].includes(item.status))) {
+      message += ' · 暂无买入信号，预算留在现金中';
+    } else message += ' · ' + latest.asset + ' · ' + (decisions[latest.status] || '模拟委托未通过风控');
+  } else if (!message && mode === 'active') message = '等待已收盘的 ' + durations[savedFrame] + '行情，数据就绪后自动检查。';
+  text('portfolio-decision', message);
+  const step = portfolioSteps[savedFrame];
+  const barEnd = model && Math.floor(state.at / step) * step;
+  text('portfolio-next-check', mode === 'active' && latest
+    ? '每 ' + durations[savedFrame] + '评估 · ' + (latest.bar_end < barEnd ? '最新评估待完成，行情就绪后自动重试'
+      : '下次计划检查 ' + at(barEnd + step) + ' ET') : '');
+  const allocations = $('portfolio-allocations');
+  allocations.hidden = !filled.length;
+  allocations.replaceChildren(...filled.map(item => {
+    const li = document.createElement('li');
+    const strategy = portfolioStrategyNames[item.strategy || 'momentum'];
+    li.textContent = item.asset + ' · ' + strategy + ' · 买入 ' + money(item.amount) + ' · 预计止损 ' +
+      money(item.estimated_loss);
+    return li;
+  }));
+}
+
+async function savePortfolioAuto(enabled, checkOnly = false) {
+  if (portfolioPending || !state?.portfolio_auto.available) return;
+  portfolioPending = true;
+  const selected = group;
+  const account = state.account.id;
+  const startNow = checkOnly || (enabled && (!state.portfolio_auto.enabled || state.portfolio_auto.group_paused));
+  const useDraft = enabled && !checkOnly;
+  const risk = useDraft ? $('portfolio-risk').value : state.portfolio_auto.risk_pct;
+  const capital = useDraft ? $('portfolio-cash-budget').value : state.portfolio_auto.capital_budget;
+  const timeframe = useDraft ? $('portfolio-timeframe').value : state.portfolio_auto.timeframe;
+  renderPortfolioAuto();
+  actionMessage('portfolio-message', '');
+  try {
+    const result = await paperRequest('/api/paper-auto-settings', {
+      group:selected, account, enabled, risk_pct:risk, capital_budget:capital, start_now:startNow, timeframe,
+    });
+    stateVersion++;
+    if (selected === group && account === state?.account.id) {
+      if (!checkOnly) {
+        portfolioSettingsEdited = false;
+        portfolioFollowRisk = false;
+      }
+      const model = state.portfolio_auto;
+      model.enabled = result.enabled;
+      model.risk_pct = result.risk_pct;
+      model.capital_budget = result.capital_budget;
+      model.risk_configured = true;
+      if (result.timeframe && result.timeframe !== model.timeframe) {
+        model.timeframe = result.timeframe;
+        model.validated_assets = model.validated_timeframes?.[result.timeframe] || [];
+        model.latest = null;
+        model.allocations = [];
+      }
+      if (Object.hasOwn(result, 'startup_bar')) model.startup_pending = result.startup_bar !== null;
+      const started = startNow && Object.hasOwn(result, 'startup_bar');
+      if (started) {
+        model.group_paused = false;
+        model.startup_pending = result.startup_bar !== null;
+      }
+      const saved = started && model.validated_assets.length ? '已启动 · ' : '已保存 · ';
+      if (checkOnly) actionMessage('portfolio-message', model.startup_pending ? '已请求检查最新收盘信号。' : '本周期已评估。');
+      else actionMessage('portfolio-message', enabled ? saved + money(result.capital_budget) +
+        ' 自动预算 · 每笔风险 ' + portfolioRiskFormat.format(result.risk_pct) + '% · ' +
+        durations[model.timeframe] + '评估' : '组合自动模拟已停止。');
+    }
+  } catch (error) {
+    if (selected === group) actionMessage('portfolio-message', error.message, true);
+  } finally {
+    portfolioPending = false;
+    renderPortfolioAuto();
+    refresh();
+  }
+}
+
+function holdingTime(value) {
+  let seconds = Math.floor(value);
+  const result = [];
+  for (const [unit, period] of [['天',86400],['小时',3600],['分',60],['秒',1]]) {
+    const count = Math.floor(seconds / period);
+    if (count) result.push(count + unit);
+    seconds %= period;
+  }
+  return result.slice(0,2).join(' ') || '0 秒';
+}
+
+function profit(value) {
+  return [(value > 0 ? '+' : '') + money(value), value > 0 ? 'positive' : value < 0 ? 'negative' : ''];
+}
+
+async function loadTradePnl() {
+  if (!tradeAccount) return;
+  const request = ++tradeVersion;
+  const query = '/api/paper-trade-pnl?group=' + group + '&account=' + encodeURIComponent(tradeAccount) + '&page=' + tradePage;
+  try {
+    const response = await fetch(query, {cache:'no-store'});
+    if (!response.ok) throw Error('逐笔盈亏读取失败，请重试。');
+    const data = await response.json();
+    if (request !== tradeVersion) return;
+    tradePage = data.page;
+    const pages = Math.max(1, Math.ceil(data.total / data.limit));
+    text('trade-page-status', '第 ' + tradePage + ' / ' + pages + ' 页 · 共 ' + data.total + ' 笔');
+    $('trade-prev').disabled = tradePage <= 1;
+    $('trade-next').disabled = tradePage >= pages;
+    const statuses = {open:'持仓中', partial:'部分卖出', closed:'已平仓'};
+    table('trade-rows', ['币种','合计盈亏','持有时长','状态','已实现盈亏','浮动盈亏','买入成本','来源','买入时间','最近卖出'],
+      data.entries.map(item => [
+        item.asset, profit(item.net), holdingTime(item.duration),
+        data.archived && item.status !== 'closed' ? '归档持仓' : statuses[item.status],
+        profit(item.realized), profit(item.unrealized), money(item.cost),
+        data.comparison ? '独立策略' : item.origin === 'auto' ?
+          '组合自动 · ' + (portfolioStrategyNames[item.strategy] || item.strategy || '动量') + ' · ' +
+          (item.timeframe || '1h') : '手动',
+        at(item.at), at(item.last_exit),
+      ]), '完成模拟买入后，这里会显示这一笔的盈亏和持有时长。');
+  } catch (error) {
+    if (request === tradeVersion) text('trade-page-status', error.message);
+  }
+}
+
+function renderTradeAccounts() {
+  const accounts = [[state.account.id,'当前组合账户'],
+    ...state.candidates.filter(row => row.fills).map(row => [row.id, row.strategy + ' · ' + row.asset + ' / ' + row.timeframe]),
+    ...(state.archives || []).map(row => [row.account, '历史账本 · ' + at(row.archived_at)])];
+  if (!accounts.some(([id]) => id === tradeAccount)) {
+    tradeAccount = state.account.id;
+    tradePage = 1;
+    table('trade-rows', [], [], '读取逐笔盈亏…');
+  }
+  options($('trade-account'), accounts);
+  $('trade-account').value = tradeAccount;
+  loadTradePnl();
+}
+
+for (const id of ['portfolio-risk', 'portfolio-cash-budget']) {
+  $(id).addEventListener('input', () => {
+    portfolioSettingsEdited = true;
+    if (id === 'portfolio-risk') portfolioFollowRisk = false;
+    renderPortfolioAuto();
+  });
+}
+$('portfolio-timeframe').addEventListener('change', () => {
+  portfolioSettingsEdited = true;
+  renderPortfolioAuto();
+});
+$('portfolio-risk-recommendation').addEventListener('click', () => {
+  portfolioFollowRisk = true;
+  portfolioSettingsEdited = true;
+  renderPortfolioAuto();
+});
+$('portfolio-auto-form').addEventListener('submit', event => {
+  event.preventDefault();
+  savePortfolioAuto(true);
+});
+$('portfolio-stop').addEventListener('click', () => savePortfolioAuto(false));
+$('portfolio-check').addEventListener('click', () => savePortfolioAuto(true, true));
+$('trade-account').addEventListener('change', event => {
+  tradeAccount = event.target.value;
+  tradePage = 1;
+  table('trade-rows', [], [], '读取逐笔盈亏…');
+  loadTradePnl();
+});
+for (const [id, delta] of [['trade-prev', -1], ['trade-next', 1]]) {
+  $(id).addEventListener('click', () => {
+    tradePage += delta;
+    $('trade-prev').disabled = $('trade-next').disabled = true;
+    loadTradePnl();
+  });
+}
+
 function renderPaper() {
   const account = state.account;
+  text('initial', money(account.initial));
+  text('invested', money(account.invested));
+  text('invested-note', account.invested === 0 ? '暂无持仓，成交后计入' : '含买入手续费');
+  text('cash', money(account.cash));
   text('equity', money(account.equity));
-  text('cash', '可用资金 ' + money(account.cash));
-  text('return', pct(account.return));
-  $('return').className = account.return > 0 ? 'positive' : account.return < 0 ? 'negative' : '';
-  text('sharpe', '日频 Sharpe ' + number(state.sharpe));
+  text('capital-return', isNumber(account.return) ? '组合收益 ' + pct(account.return) : '等待可用估值');
+  $('capital-return').className = account.return > 0 ? 'positive' : account.return < 0 ? 'negative' : '';
+  text('sharpe', number(state.sharpe));
+  renderAutomation();
+  renderCapitalActions();
+  renderPortfolioAuto();
+  renderTradeAccounts();
+  orderPreview();
   text('drawdown', pct(account.max_dd));
   text('risk', account.halt ? '已暂停新增敞口' : '买入暂停阈值 15%');
   text('cost', money(account.fees + account.slippage));
   text('fee-slip', '手续费 ' + money(account.fees) + ' / 滑点 ' + money(account.slippage));
-  text('order-note', group === 'C' ? '等待链上执行与成本模型' :
+  text('order-note', group === 'C' ? 'C 组正在积累模拟交易所需数据' :
     state.paper_enabled ? '按 Kraken 可见深度模拟成交' : '启动时加 --group-b 启用本组');
   if (group === 'C') {
-    connection(state.errors.dex_screener ? '发现源暂不可用' : 'DEX 定时扫描',
-      state.errors.dex_screener ? 'offline' : 'waiting');
+    const watch = state.dex_watch;
+    const pools = watch?.pools || [];
+    const dexMode = watch?.paused ? 'paused' : state.errors.dex_screener ? 'waiting' : 'active';
+    $('dex-watch-status').dataset.mode = dexMode;
+    text('dex-watch-status', {paused:'采集暂停',waiting:'发现源暂不可用',active:'采集中'}[dexMode]);
+    text('dex-watch-count', pools.length);
+    text('dex-history-count', pools.filter(row => row.history_status === 'available').length);
+    text('dex-route-count', pools.filter(row => row.quote_status === 'same_pool').length);
+    connection(watch?.paused ? 'DEX 采集暂停' : state.errors.dex_screener ? '发现源暂不可用' : 'DEX 定时采集',
+      !watch?.paused && state.errors.dex_screener ? 'offline' : 'waiting');
     text('market-title', 'Solana 新池候选');
-    text('market-note', 'DEX Screener 最新资料样本 · 池龄不超过 48 小时 · 多伦多时间');
-    table('market', ['代币','交易场所','美元价格','美元流动性','首次发现','最近发现','Mint'],
-      state.discovery.map((r) => [r.symbol,r.dex,price(r.price_usd),money(r.liquidity_usd),at(r.first_seen),at(r.last_seen),[r.mint,'mono']]), '等待下一次发现扫描。');
+    text('market-note', '池龄不超过 48 小时 · GeckoTerminal 已收盘 K 线 · Jupiter ' +
+      (watch?.probe_usdc ?? 25) + ' USDC 同池双向报价样本，网络费另计');
+    const quoteLabels = {same_pool:'双向已核实', pool_mismatch:'路由未匹配', unavailable:'暂不可用', stale:'报价超时'};
+    table('market', ['代币','场所','美元价格','美元流动性','连续 5 分钟 K 线','自发现起连续','报价状态','报价往返成本','报价时间','Mint'],
+      pools.map(r => [r.symbol,r.dex,price(r.price_usd),money(r.liquidity_usd),r.closed_bars ?? '—',
+        r.forward_bars ?? '—',quoteLabels[r.quote_status] || '待检查',
+        isNumber(r.roundtrip_cost_pct) ? number(r.roundtrip_cost_pct) + '%' : '—',at(r.quote_at),[r.mint,'mono']]),
+      '等待下一次发现扫描。');
   }
-  table('positions', ['币种','数量','估值 USD','敞口','净损益 USD'], account.positions.map((p) => [
-    p.asset, px.format(p.qty), money(p.value), pct(p.weight), money(p.pnl)
-  ]), '暂无币种敞口或已实现损益。');
+  const managed = new Map(state.portfolio_auto.lots.map(lot => [lot.asset,lot]));
+  table('positions', ['币种','操作','当前已投入','剩余数量','当前市值','敞口','净损益','自动止损价'], account.positions.map(p => [
+    p.asset, p.qty ? closeAction(account.id, p.asset, p, state.paper_enabled) : '已平仓',
+    money(p.invested), px.format(p.qty), money(p.value), pct(p.weight), money(p.pnl), usd(managed.get(p.asset)?.stop)
+  ]), '当前空仓。完成一笔模拟买入后，持仓和平仓按钮会显示在这里。');
   const correlation = state.correlations;
   text('corr-note', '共同 1 小时收益样本 ' + (correlation.samples || 0) + ' · 至少 24 个');
   table('corr', ['币种', ...(correlation.assets || [])], (correlation.assets || []).map(a =>
     [a, ...correlation.assets.map(b => number(correlation.values[a + '/' + b]))]), '相关性数据尚未就绪。');
-  table('fills', ['时间','币种','方向','数量','成交均价 USD','费用 USD','滑点 USD','执行 ms','盘口事件时间','盘口来源'],
-    state.fills.map(f => [at(f.at), f.asset, f.side === 'buy' ? '买入' : '卖出', px.format(f.qty), price(f.price),
-      money(f.fee), money(f.slip), number(f.execution_ms), preciseAt(f.quote_event_at),
+  table('fills', ['时间','币种','方向','资金变动','已实现盈亏','数量','成交均价 USD','费用 USD','滑点 USD','执行 ms','盘口事件时间','盘口来源'],
+    state.fills.map(f => [at(f.at), f.asset, f.id.startsWith('auto-stop/') ? '自动止损' : f.id.startsWith('auto-signal/') ? '自动退出'
+      : f.id.startsWith('auto/') ? '自动买入' : f.side === 'buy' ? '买入' : f.id.startsWith('close/') ? '平仓' : '卖出',
+      f.side === 'buy' ? '−' + money(f.qty * f.price + f.fee) : '+' + money(f.qty * f.price - f.fee),
+      f.side === 'sell' ? profit(f.realized) : '—', px.format(f.qty), price(f.price), money(f.fee), money(f.slip), number(f.execution_ms), preciseAt(f.quote_event_at),
       f.quote_source === 'kraken_ws_v2' ? 'Kraken WS v2' : '旧版记录'
     ]), '暂无组合成交。');
-  table('candidates', ['策略','版本','币种','周期','收益','最大回撤','成交','最近决策'],
-    state.candidates.map(r => [r.strategy,r.version,r.asset,r.timeframe,pct(r.return),pct(r.max_dd),r.fills,r.status]), '等待注册策略算法和有效行情。');
+  const strategyNames = Object.fromEntries(state.catalog.map(r => [r.id, r.name]));
+  table('candidates', ['策略','币种 / 周期','已投入','剩余现金','操作','收益','最大回撤','成交','最近决策','版本'],
+    state.candidates.map(r => [strategyNames[r.strategy] || r.strategy, r.asset + ' / ' + r.timeframe,
+      money(r.invested), money(r.cash), r.qty ? closeAction(r.id, r.asset, r, state.automation.paused && state.paper_enabled) : '—',
+      pct(r.return), pct(r.max_dd), r.fills,
+      r.status?.startsWith('rejected:') ? '模拟拒单' : ({filled:'已模拟成交',no_signal:'无成交信号'}[r.status] || '—'),
+      r.version]), '等待注册策略算法和有效行情。');
   scheduleCurve();
 }
 function renderResearch() {
@@ -471,11 +1070,12 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   const selected = group;
+  const version = stateVersion;
   try {
     const response = await fetch('/api/state?group=' + selected, {cache:'no-store'});
     if (!response.ok) throw Error('仪表板请求失败');
     const next = await response.json();
-    if (selected !== group) return;
+    if (selected !== group || version !== stateVersion) return;
     state = next;
     renderPaper();
     renderResearch();
@@ -484,18 +1084,40 @@ async function refresh() {
     text('updated', error.message);
   } finally {
     refreshing = false;
-    if (selected !== group) refresh();
+    if (selected !== group || version !== stateVersion) refresh();
   }
 }
 
 function selectGroup(key) {
   group = key;
+  $('portfolio-auto-panel').hidden = key === 'C';
+  $('dex-watch-panel').hidden = key !== 'C';
   selectedAsset = assetGroups[group][0] || '';
   requestedSeries = '';
   seriesRequest++;
   marketPoints = [];
   experiment = '';
   state = null;
+  tradeAccount = '';
+  tradeVersion++;
+  options($('trade-account'), []);
+  table('trade-rows', [], [], '读取本组逐笔盈亏…');
+  text('trade-page-status', '读取中…');
+  $('trade-prev').disabled = $('trade-next').disabled = true;
+  renderPortfolioAuto();
+  actionMessage('portfolio-message', '');
+  text('capital-heading', group + ' 组组合资金');
+  for (const id of ['initial','invested','cash','equity']) text(id, '—');
+  text('capital-return', '');
+  renderAutomation();
+  renderCapitalActions();
+  orderPreview();
+  actionMessage('capital-status', '');
+  actionMessage('automation-message', '');
+  actionMessage('close-status', '');
+  actionMessage('candidate-close-status', '');
+  table('positions', [], [], '读取本组持仓…');
+  table('candidates', [], [], '读取本组策略账户…');
   text('order-result', '');
   text('view-note', group === 'C' ? 'Solana DEX · 新池发现' : 'Kraken 现货 · USD');
   options($('asset'), assetGroups[group].map(asset => [asset, asset + ' / USD']));
@@ -518,7 +1140,7 @@ for (const tab of ['paper','research']) {
       $('tab-' + panel).setAttribute('aria-pressed', String(tab === panel));
       $(panel + '-panel').hidden = tab !== panel;
     }
-    text('view-title', tab === 'paper' ? '市场与组合' : '策略与实验');
+    text('view-title', tab === 'paper' ? '模拟账户' : '策略与实验');
     animate($(tab + '-panel'), 'view-enter');
     scheduleCurve();
   });
@@ -529,11 +1151,45 @@ for (const button of document.querySelectorAll('[data-side]')) {
   button.addEventListener('click', () => {
     $('side').value = button.dataset.side;
     for (const item of document.querySelectorAll('[data-side]')) item.setAttribute('aria-pressed', String(item === button));
+    orderPreview();
   });
 }
 for (const button of document.querySelectorAll('[data-amount]')) {
-  button.addEventListener('click', () => { $('amount').value = button.dataset.amount; });
+  button.addEventListener('click', () => {
+    $('amount').value = button.dataset.amount;
+    orderPreview();
+  });
 }
+$('amount').addEventListener('input', orderPreview);
+$('pause-group').addEventListener('click', () => {
+  if (state?.automation.available) setAutomation(group, !state.automation.paused);
+});
+$('pause-all').addEventListener('click', () => setAutomation('all', true));
+$('close-cancel').addEventListener('click', () => $('close-dialog').close());
+$('close-dialog').addEventListener('cancel', event => {
+  if (pendingClose) event.preventDefault();
+});
+$('close-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (pendingClose || !closePlan) return;
+  pendingClose = true;
+  $('close-confirm').disabled = $('close-cancel').disabled = true;
+  actionMessage('close-error', '');
+  try {
+    const result = await paperRequest('/api/paper-close', closePlan);
+    stateVersion++;
+    $('close-dialog').close();
+    actionMessage(result.account === state?.account.id ? 'close-status' : 'candidate-close-status',
+      result.asset + ' 已模拟平仓 · 收回 ' +
+      money(result.qty * result.price - result.fee) + '（已扣费）');
+  } catch (error) {
+    actionMessage('close-error', error.message, true);
+  } finally {
+    pendingClose = false;
+    $('close-confirm').disabled = $('close-cancel').disabled = false;
+    refresh();
+  }
+});
 $('curve').addEventListener('pointermove', event => {
   if (!chartLayout) return;
   const {points, x} = chartLayout;
@@ -564,30 +1220,31 @@ for (const id of ['frame','split']) $(id).addEventListener('change', () => { if 
 
 $('order').addEventListener('submit', async (event) => {
   event.preventDefault();
-  if ($('submit-order').disabled || pendingOrder) return;
-  const input = {group,asset:$('asset').value,side:$('side').value,amount:Number($('amount').value)};
+  if ($('submit-order').disabled || pendingOrder || !state) return;
+  const input = {group,account:state.account.id,asset:$('asset').value,
+    side:$('side').value,amount:Number($('amount').value)};
   const canonical = JSON.stringify(input);
   const id = sessionStorage.getItem(canonical) || crypto.randomUUID();
   sessionStorage.setItem(canonical, id);
   pendingOrder = id;
+  renderCapitalActions();
   $('submit-order').disabled = true;
   $('order-result').className = 'pending';
   text('order-result', '处理模拟委托…');
   try {
-    const response = await fetch('/api/paper-order', {
-      method:'POST',headers:{'Content-Type':'application/json','X-QuantLab':'paper'},
-      body:JSON.stringify({...input,request_id:id})
-    });
-    const result = await response.json();
+    const result = await paperRequest('/api/paper-order', {...input,request_id:id});
     sessionStorage.removeItem(canonical);
-    if (!response.ok) throw Error(result.error === 'No fresh, eligible Kraken order book'
-      ? '盘口已失效，等待新的 Kraken 快照。' : result.error);
+    stateVersion++;
     if (input.group === group) {
       $('order-result').className = '';
-      text('order-result', '模拟成交 ' + result.asset + ' · 均价 ' + usd(result.price) + ' · 费用 ' + money(result.fee));
+      const buy = result.side === 'buy';
+      const total = result.qty * result.price + (buy ? result.fee : -result.fee);
+      text('order-result', (buy ? '模拟买入 ' : '模拟卖出 ') + result.asset +
+        (buy ? ' · 已投入 ' : ' · 已收回 ') + money(total) + (buy ? '（含费）' : '（已扣费）'));
       animate(document.querySelector('.ticket'), 'fill-confirmed');
     }
   } catch (error) {
+    if (error.rejected) sessionStorage.removeItem(canonical);
     if (input.group === group) {
       $('order-result').className = 'error';
       text('order-result', error.message);
@@ -602,7 +1259,14 @@ window.addEventListener('resize', () => {
   for (const card of cardNodes.values()) drawSpark(card);
   scheduleCurve();
 });
-selectGroup('A');
+const initialGroup = new URLSearchParams(location.search).get('group');
+selectGroup(Object.hasOwn(assetGroups, initialGroup) ? initialGroup : 'A');
 setInterval(refresh, 5000);
-setInterval(refreshQuoteDisplay, 1000);
+setInterval(() => {
+  refreshQuoteDisplay();
+  refreshQuoteSnapshot();
+}, 1000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshQuoteSnapshot();
+});
 setInterval(() => loadSeries(true), 12000);

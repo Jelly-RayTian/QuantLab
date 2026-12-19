@@ -1,6 +1,9 @@
+import json
+import threading
 import time
 import unittest
 from decimal import Decimal
+from unittest.mock import Mock, patch
 
 from quantlab import live_book, markets, paper
 
@@ -53,3 +56,24 @@ class KrakenBookTests(unittest.TestCase):
         rest = markets.Book("kraken", "BTC", self.now, 3, ((10, 50),), ((11, 50),),
                             source="kraken_rest")
         self.assertFalse(paper.fresh(rest, self.now))
+
+    def test_heartbeat_without_book_updates_invalidates_the_stream(self):
+        stop = threading.Event()
+        socket = Mock()
+        snapshot = {"symbol":"BTC/USD", "timestamp":self.timestamp,
+                    "asks":[{"price":"101","qty":"1"}], "bids":[{"price":"100","qty":"1"}],
+                    "checksum":live_book.checksum(((Decimal("101"), Decimal("1")),),
+                                                   ((Decimal("100"), Decimal("1")),))}
+        socket.recv.side_effect = [json.dumps({"channel":"book", "type":"snapshot", "data":[snapshot]}),
+                                   '{"channel":"heartbeat"}']
+        reasons = []
+        def invalidate(reason):
+            reasons.append(reason)
+            stop.set()
+        published = []
+        with patch("websocket.create_connection", return_value=socket), patch("time.time", return_value=self.now), \
+                patch("time.monotonic", side_effect=(0, 1, 1, 14)):
+            live_book.follow(("BTC",), stop, published.append, invalidate)
+        self.assertEqual(len(published), 1)
+        self.assertEqual(reasons, ["Kraken stopped publishing fresh verified order books"])
+        socket.shutdown.assert_called_once()

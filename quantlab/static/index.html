@@ -20,14 +20,98 @@
   </header>
   <main class="shell">
     <div class="heading">
-      <div><h1 id="view-title">市场与组合</h1><p id="view-note">Kraken 现货 · USD</p></div>
+      <div><h1 id="view-title">模拟账户</h1><p id="view-note">Kraken 现货 · USD</p></div>
       <div class="group-strip" aria-label="实验组">
         <button class="group" data-group="A" aria-pressed="true"><b>A</b><span>主流现货</span></button>
         <button class="group" data-group="B" aria-pressed="false"><b>B</b><span>高波动现货</span></button>
         <button class="group" data-group="C" aria-pressed="false"><b>C</b><span>Solana DEX</span></button>
+        <a class="group" href="/futures"><b>D</b><span>永续合约</span></a>
       </div>
     </div>
     <section id="paper-panel" aria-label="模拟交易">
+      <section class="panel capital" aria-labelledby="capital-heading">
+        <div class="panel-head capital-head">
+          <div><h2 id="capital-heading">A 组组合资金</h2><p>手动与自动模拟共用组合资金 · USD</p></div>
+          <div class="capital-actions">
+            <button type="button" id="setup-capital" class="control-button" disabled>设置起始资金</button>
+            <button type="button" id="show-history" class="control-button quiet" hidden>历史账本</button>
+            <a class="capital-link" href="#positions-panel">查看持仓与平仓 ↓</a>
+          </div>
+        </div>
+        <dl class="capital-values">
+          <div><dt>起始模拟资金</dt><dd id="initial">—</dd></div>
+          <div class="capital-emphasis"><dt>当前持仓成本</dt><dd id="invested">—</dd><small id="invested-note">含买入手续费</small></div>
+          <div><dt>剩余现金</dt><dd id="cash">—</dd></div>
+          <div><dt>当前净值</dt><dd id="equity">—</dd><small id="capital-return"></small></div>
+        </dl>
+        <p id="capital-status" class="action-note" role="status" hidden></p>
+        <section id="portfolio-auto-panel" class="portfolio-auto" aria-labelledby="portfolio-auto-heading">
+          <div class="auto-overview">
+            <div class="automation-name" id="portfolio-auto-heading">组合自动模拟 <span id="portfolio-auto-status" class="status-chip">读取中</span></div>
+            <p id="portfolio-strategy-note">1 小时 · 自动选择有验证记录的策略</p>
+            <dl class="portfolio-pool">
+              <div><dt>已设预算</dt><dd id="portfolio-pool-total">—</dd></div>
+              <div><dt>持仓占用</dt><dd id="portfolio-pool-used">—</dd></div>
+              <div><dt>当前可分配</dt><dd id="portfolio-pool-free">—</dd></div>
+            </dl>
+            <p id="portfolio-decision"></p>
+            <p id="portfolio-market-health"></p>
+            <p id="portfolio-next-check"></p>
+            <ul id="portfolio-allocations" class="portfolio-allocations" aria-label="最近一轮模拟买入" hidden></ul>
+            <p id="portfolio-message" class="action-note" role="status" hidden></p>
+          </div>
+          <form id="portfolio-auto-form" class="portfolio-auto-form">
+            <div><label for="portfolio-cash-budget">自动交易预算（USD）</label>
+              <input id="portfolio-cash-budget" type="number" min="0.01" max="1000000000" step="0.01" inputmode="decimal" placeholder="例如 3000" required>
+              <small>全组自动持仓上限</small>
+            </div>
+            <div>
+              <div class="portfolio-risk-label">
+                <label for="portfolio-risk">每笔风险（%）</label>
+                <button id="portfolio-risk-recommendation" class="portfolio-risk-recommendation" type="button" disabled>用建议值</button>
+              </div>
+              <input id="portfolio-risk" type="number" min="0.00000001" max="100" step="0.00000001" inputmode="decimal" aria-describedby="portfolio-budget" required>
+              <small id="portfolio-budget">止损预算 —</small>
+              <small id="portfolio-saved-risk"></small>
+            </div>
+            <div class="portfolio-frame-field">
+              <label for="portfolio-timeframe">入场评估周期</label>
+              <select id="portfolio-timeframe" disabled></select>
+              <small id="portfolio-frame-note"></small>
+            </div>
+            <div class="portfolio-auto-actions">
+              <button type="submit" id="portfolio-start" class="control-button portfolio-primary" disabled>启动自动模拟</button>
+              <button type="button" id="portfolio-check" class="control-button quiet" hidden>立即检查信号</button>
+              <button type="button" id="portfolio-stop" class="control-button quiet" aria-label="停止组合自动模拟" hidden>停止自动模拟</button>
+              <a class="capital-link" href="#trade-pnl">查看逐笔盈亏 ↓</a>
+              <small id="portfolio-start-scope" hidden>启动时会恢复本组策略。</small>
+            </div>
+          </form>
+          <p class="portfolio-risk-note">有多个合格信号时分配到多个仓位。买入手续费计入预算，卖出后额度可复用。实际止损可能因跳价或流动性不足而超过计划金额。</p>
+        </section>
+        <section id="dex-watch-panel" class="portfolio-auto dex-watch" aria-labelledby="dex-watch-heading" hidden>
+          <div class="auto-overview">
+            <div class="automation-name" id="dex-watch-heading">C 组链上行情观察 <span class="status-chip" id="dex-watch-status">读取中</span></div>
+            <dl class="portfolio-pool">
+              <div><dt>最近新池候选</dt><dd id="dex-watch-count">—</dd></div>
+              <div><dt>已有 5 分钟行情</dt><dd id="dex-history-count">—</dd></div>
+              <div><dt>核实同池双向报价</dt><dd id="dex-route-count">—</dd></div>
+            </dl>
+            <p>逐池记录收盘 K 线和公开报价。策略验证与链上成交成本模型仍待完成。</p>
+          </div>
+          <a class="capital-link" href="#market-panel">查看新池数据 ↓</a>
+        </section>
+        <div class="automation">
+          <div><div class="automation-name"><span id="automation-heading">本组策略控制</span> <span id="automation-status" data-mode="inactive">读取中</span></div>
+            <p id="automation-note">暂停后策略停止下单，已有持仓仍会计价。</p>
+            <p id="automation-message" role="status" hidden></p>
+          </div>
+          <div class="automation-actions">
+            <button type="button" id="pause-group" class="control-button" disabled>暂停本组</button>
+            <button type="button" id="pause-all" class="control-button quiet" disabled>暂停全部</button>
+          </div>
+        </div>
+      </section>
       <div id="watch" class="watch" aria-label="现货行情"></div>
       <div class="paper-grid">
         <section class="panel curve-panel">
@@ -51,27 +135,44 @@
             <label for="asset">交易对</label><select id="asset"></select>
             <label for="amount">名义金额 <span>USD</span></label><input id="amount" type="number" required min="10" step="0.01" inputmode="decimal" value="100">
             <div class="presets" aria-label="常用金额"><button type="button" data-amount="100">$100</button><button type="button" data-amount="250">$250</button><button type="button" data-amount="500">$500</button></div>
-            <button type="submit" id="submit-order" disabled>提交模拟委托 <span aria-hidden="true">↗</span></button>
+            <div class="buy-limit" id="buy-limit" hidden>
+              <p id="buy-limit-note"></p>
+              <button type="button" id="use-buy-limit" class="control-button quiet" disabled>填入上限</button>
+            </div>
+            <p id="order-preview" class="order-preview">金额以 USD 计</p>
+            <button type="submit" id="submit-order" disabled>模拟买入 <span aria-hidden="true">↗</span></button>
           </form>
           <p id="order-result" role="status"></p>
         </section>
       </div>
       <section class="metrics" aria-label="组合指标">
-        <div><span>组合净值</span><strong id="equity">—</strong><small id="cash">可用资金 —</small></div>
-        <div><span>组合收益</span><strong id="return">—</strong><small id="sharpe">日频 Sharpe —</small></div>
+        <div><span>日频 Sharpe</span><strong id="sharpe">—</strong><small>风险调整后收益</small></div>
         <div><span>最大回撤</span><strong id="drawdown">—</strong><small id="risk">买入暂停阈值 15%</small></div>
         <div><span>累计执行成本</span><strong id="cost">—</strong><small id="fee-slip">手续费与滑点 —</small></div>
+      </section>
+      <section id="positions-panel" class="panel">
+        <div class="panel-head"><div><h2>组合持仓与平仓</h2><p>已成交的模拟委托可通过平仓退出，结算时计入卖出手续费。</p></div></div>
+        <div class="scroll" id="positions"></div>
+        <p id="close-status" class="action-note" role="status" hidden></p>
+      </section>
+      <section id="trade-pnl" class="panel" aria-labelledby="trade-heading">
+        <div class="panel-head">
+          <div><h2 id="trade-heading">逐笔盈亏</h2><p>已实现盈亏扣除手续费，浮动盈亏按盘口中间价估算。部分卖出按平均成本分摊。</p></div>
+          <select id="trade-account" aria-label="选择交易账户" disabled></select>
+        </div>
+        <div id="trade-rows" class="scroll"></div>
+        <div class="trade-footer"><p id="trade-page-status">读取中…</p>
+          <div><button type="button" id="trade-prev" class="control-button quiet" disabled>上一页</button>
+          <button type="button" id="trade-next" class="control-button quiet" disabled>下一页</button></div>
+        </div>
       </section>
       <section id="market-panel" class="panel">
         <div class="panel-head"><div><h2 id="market-title">盘口与延迟</h2><p id="market-note">Kraken Spot · L2 WebSocket v2</p></div></div>
         <div id="market" class="scroll"></div>
       </section>
-      <div class="detail-grid">
-        <section class="panel"><div class="panel-head"><div><h2>币种损益与敞口</h2><p>已实现及未实现损益，含手续费</p></div></div><div class="scroll" id="positions"></div></section>
-        <section class="panel"><div class="panel-head"><div><h2>收益相关性</h2><p id="corr-note">最近 72 个已收盘 1 小时收益</p></div></div><div class="scroll" id="corr"></div></section>
-      </div>
+      <section class="panel"><div class="panel-head"><div><h2>收益相关性</h2><p id="corr-note">最近 72 个已收盘 1 小时收益</p></div></div><div class="scroll" id="corr"></div></section>
       <section class="panel"><div class="panel-head"><div><h2>模拟成交</h2><p>组合账户 · 最近 50 笔 · 多伦多时间</p></div></div><div class="scroll" id="fills"></div></section>
-      <section class="panel"><div class="panel-head"><div><h2>策略模拟账户</h2><p>独立起始资金 10,000 USD · 按策略版本、币种与周期开户</p></div></div><div class="scroll" id="candidates"></div></section>
+      <section class="panel"><div class="panel-head"><div><h2>独立策略账户</h2><p>每个策略账户各有 10,000 USD，和上方组合分别记账。策略持仓可以在暂停本组后平仓。</p></div></div><div class="scroll" id="candidates"></div><p id="candidate-close-status" class="action-note" role="status" hidden></p></section>
     </section>
     <section id="research-panel" aria-label="实验研究" hidden>
       <div class="panel"><div class="panel-head"><div><h2>研究实验</h2><p>选择已登记的实验，查看相同样本期的验证结果</p></div><select aria-label="研究实验" id="experiment"></select></div><div class="scroll" id="experiments"></div></div>
@@ -85,5 +186,40 @@
     </section>
     <footer>QuantLab <span id="updated"></span></footer>
   </main>
+  <dialog id="capital-dialog" class="close-dialog" aria-labelledby="setup-heading">
+    <form id="capital-form">
+      <h2 id="setup-heading">设置起始资金</h2>
+      <p id="setup-note"></p>
+      <label class="capital-input-label" for="capital-amount">起始模拟资金（USD）</label>
+      <input id="capital-amount" type="number" min="0.01" max="1000000000" step="0.01"
+             inputmode="decimal" required autofocus>
+      <p id="setup-error" class="error" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="setup-cancel" class="control-button">返回</button>
+        <button type="submit" id="setup-confirm" class="control-button">初始化组合</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="history-dialog" class="close-dialog ledger-dialog" aria-labelledby="history-heading">
+    <h2 id="history-heading">历史账本</h2>
+    <p id="history-status" role="status">正在读取…</p>
+    <select id="history-select" aria-label="选择已归档的模拟账本" disabled></select>
+    <p id="history-summary"></p>
+    <section><h3>归档时持仓</h3><div id="history-positions" class="scroll"></div></section>
+    <section><h3>最近模拟成交</h3><div id="history-fills" class="scroll"></div></section>
+    <form method="dialog" class="dialog-actions"><button class="control-button" autofocus>关闭</button></form>
+  </dialog>
+  <dialog id="close-dialog" class="close-dialog" aria-labelledby="close-heading">
+    <form id="close-form">
+      <h2 id="close-heading">确认模拟平仓</h2>
+      <p id="close-description"></p>
+      <p>按提交时的可用卖出盘口模拟成交，并计入手续费。</p>
+      <p id="close-error" class="error" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="close-cancel" class="control-button" autofocus>返回</button>
+        <button type="submit" id="close-confirm" class="control-button danger">确认平仓</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

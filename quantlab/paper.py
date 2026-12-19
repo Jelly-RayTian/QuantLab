@@ -44,15 +44,76 @@ def update_equity(db, account, equity, now):
         """, (account, int(now) // 15 * 15, equity))
 
 
-def order(db, account, universe, asset, side, amount, book_map, request_id, seen_at=None, correlations=None):
+def _buy_limits(asset, positions, book_map, equity, cash, correlations):
+    book = book_map[asset]
+    held = positions.get(asset)
+    own = (held["qty"] if held else 0.0) * book.mid
+    related = (correlations or {}).get("values", {})
+    cluster = own + sum(
+        position["qty"] * book_map[other].mid
+        for other, position in positions.items()
+        if other != asset and (related.get(f"{asset}/{other}") or 0) >= CORRELATION_THRESHOLD
+    )
+    return (
+        ("asset", MAX_ASSET_WEIGHT, own),
+        ("gross", MAX_GROSS_WEIGHT, equity - cash),
+        ("correlated", MAX_CORRELATED_WEIGHT, cluster),
+    )
+
+
+def buy_capacity(account, positions, asset, books, now, correlations):
+    """Cent-denominated notional the current visible asks and ledger can support."""
+    book = books.get(asset)
+    if not fresh(book, now):
+        return {"maximum": None, "reason": "book"}
+    if (book.asks[0][0] - book.bids[0][0]) / book.mid > MAX_SPREAD:
+        return {"maximum": None, "reason": "spread"}
+    cash = account["cash"]
+    equity = mark(cash, positions, books, now)
+    if equity is None:
+        return {"maximum": None, "reason": "valuation"}
+    if account["halt"] or 1 - equity / account["peak"] >= MAX_DRAWDOWN:
+        return {"maximum": 0, "reason": "drawdown"}
+
+    constraints = _buy_limits(asset, positions, books, equity, cash, correlations)
+    qty = 0.0
+    notional = 0.0
+    reason = "depth"
+    for price, depth in book.asks:
+        unit_cost = price * (1 + KRAKEN_TAKER)
+        equity_after = equity + qty * book.mid - notional * (1 + KRAKEN_TAKER)
+        choices = [(depth, "depth"), ((cash - notional * (1 + KRAKEN_TAKER)) / unit_cost, "cash")]
+        for name, limit, existing in constraints:
+            additional = (limit * equity_after - existing - qty * book.mid)
+            per_unit = book.mid + limit * (unit_cost - book.mid)
+            choices.append((additional / per_unit, name))
+        size, reason = min(choices, key=lambda item: item[0])
+        size = max(0.0, size)
+        qty += size
+        notional += size * price
+        if reason != "depth":
+            break
+    maximum = math.floor(notional * 100) / 100
+    return {"maximum": maximum, "reason": reason}
+
+
+def order(db, account, universe, asset, side, amount, book_map, request_id,
+          seen_at=None, correlations=None, close_qty=None):
     """Simulate a USD-notional buy or sell against one observed L2 snapshot."""
     now = time.time()
     amount = float(amount)
-    if asset not in universe or side not in ("buy", "sell") or not math.isfinite(amount) or amount < MIN_TICKET:
+    if asset not in universe or side not in ("buy", "sell"):
         raise ValueError("Invalid market, side or USD amount")
+    if close_qty is None:
+        if not math.isfinite(amount) or amount < MIN_TICKET:
+            raise ValueError("Invalid market, side or USD amount")
+    elif side != "sell" or not math.isfinite(close_qty) or close_qty <= 0:
+        raise ValueError("Invalid position size")
     prior = db.execute("SELECT * FROM fills WHERE id=?", (request_id,)).fetchone()
     if prior:
-        if (prior["account"], prior["asset"], prior["side"], prior["amount"]) != (account, asset, side, amount):
+        expected = (account, asset, side)
+        prior_size_matches = prior["amount"] == amount if close_qty is None else prior["qty"] == close_qty
+        if (prior["account"], prior["asset"], prior["side"]) != expected or not prior_size_matches:
             raise ValueError("Order ID is already bound to a different request")
         return dict(prior)
 
@@ -66,10 +127,12 @@ def order(db, account, universe, asset, side, amount, book_map, request_id, seen
         raise ValueError("Spread exceeds 1%")
     held = positions.get(asset)
     old_qty, old_basis = (held["qty"], held["basis"]) if held else (0.0, 0.0)
+    if close_qty is not None and close_qty != old_qty:
+        raise ValueError("The position changed; reopen the confirmation to review it")
     equity = mark(row["cash"], positions, book_map, now)
     qty = 0.0
     cost = 0.0
-    remaining_dollars = amount
+    remaining_dollars = math.inf if close_qty is not None else amount
     remaining_units = old_qty
     levels = book.asks if side == "buy" else book.bids
     for price, depth in levels:
@@ -82,8 +145,11 @@ def order(db, account, universe, asset, side, amount, book_map, request_id, seen
         remaining_dollars -= units * price
         if remaining_dollars <= 1e-7 or (side == "sell" and remaining_units <= 1e-12):
             break
-    if qty <= 0 or remaining_dollars > 1e-7 and (side == "buy" or remaining_units > 1e-12):
+    if qty <= 0 or (remaining_dollars > 1e-7 and (side == "buy" or remaining_units > 1e-12)):
         raise ValueError("Insufficient position or visible order book depth")
+    if close_qty is not None:
+        # A complete close records the actual USD notional and canonical holding quantity.
+        qty, amount = old_qty, cost
     fee = cost * KRAKEN_TAKER
     slip = (cost - qty * book.mid) * (1 if side == "buy" else -1)
     realized = 0.0
@@ -95,17 +161,9 @@ def order(db, account, universe, asset, side, amount, book_map, request_id, seen
         if cost + fee > row["cash"]:
             raise ValueError("Insufficient paper cash")
         post_equity = equity - slip - fee
-        gross = equity - row["cash"] + qty * book.mid
-        if (old_qty + qty) * book.mid > post_equity * MAX_ASSET_WEIGHT or gross > post_equity * MAX_GROSS_WEIGHT:
-            raise ValueError("Order breaches the asset or gross exposure limit")
-        related = (correlations or {}).get("values", {})
-        cluster = (old_qty + qty) * book.mid + sum(
-            position["qty"] * book_map[other].mid
-            for other, position in positions.items()
-            if other != asset and (related.get(f"{asset}/{other}") or 0) >= CORRELATION_THRESHOLD
-        )
-        if cluster > post_equity * MAX_CORRELATED_WEIGHT:
-            raise ValueError("Order breaches the correlated exposure limit")
+        for name, limit, existing in _buy_limits(asset, positions, book_map, equity, row["cash"], correlations):
+            if existing + qty * book.mid > post_equity * limit:
+                raise ValueError(f"Order breaches the {name} exposure limit")
         cash = row["cash"] - cost - fee
         new_qty, new_basis = old_qty + qty, old_basis + cost + fee
     else:

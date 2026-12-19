@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from .markets import Book, MarketError
+from .paper import BOOK_MAX_AGE
 
 URL = "wss://ws.kraken.com/v2"
 DEPTH = 10
@@ -91,6 +92,7 @@ def follow(assets, stop, publish, invalidate):
                 },
             }))
             snapshots_by = time.monotonic() + 10
+            fresh_book_by = snapshots_by + BOOK_MAX_AGE
             while not stop.is_set():
                 raw = socket.recv()
                 received = time.time()
@@ -103,8 +105,13 @@ def follow(assets, stop, publish, invalidate):
                     raise MarketError("Kraken Spot is not online")
                 if message.get("channel") == "book":
                     for row in message["data"]:
-                        publish(settings.apply(message["type"], row, received))
+                        book = settings.apply(message["type"], row, received)
+                        if received - book.event_at <= BOOK_MAX_AGE:
+                            fresh_book_by = book.received_mono + BOOK_MAX_AGE
+                        publish(book)
                 if len(settings.levels) == len(assets):
+                    if time.monotonic() >= fresh_book_by:
+                        raise MarketError("Kraken stopped publishing fresh verified order books")
                     delay = 1
                 elif time.monotonic() > snapshots_by:
                     raise MarketError("Kraken L2 snapshot timed out")
@@ -112,7 +119,10 @@ def follow(assets, stop, publish, invalidate):
             invalidate(str(exc))
         finally:
             if socket is not None:
-                socket.shutdown()
+                try:
+                    socket.shutdown()
+                except (OSError, websocket.WebSocketException):
+                    pass
         if stop.wait(delay):
             break
         delay = min(delay * 2, 30)

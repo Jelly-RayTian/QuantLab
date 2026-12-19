@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>QuantLab · D 组永续合约</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/futures.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="shell bar">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>QuantLab</a>
+      <nav class="view-nav" aria-label="终端视图"><a class="tab" href="/">模拟交易</a></nav>
+      <div class="top-right"><span class="connection" id="futures-feed" role="status"><i></i><span>连接行情中</span></span><span class="stamp">纸上模拟</span></div>
+    </div>
+  </header>
+  <main class="shell futures-main">
+    <div class="heading">
+      <div><h1>D 组永续合约</h1><p>Kraken 线性永续 · 独立 USD 模拟账本 · 每 5 分钟评估</p></div>
+      <nav class="group-strip" aria-label="实验组">
+        <a class="group" href="/?group=A"><b>A</b><span>主流现货</span></a>
+        <a class="group" href="/?group=B"><b>B</b><span>高波动现货</span></a>
+        <a class="group" href="/?group=C"><b>C</b><span>Solana DEX</span></a>
+        <a class="group" href="/futures" aria-current="page"><b>D</b><span>永续合约</span></a>
+      </nav>
+    </div>
+    <section class="panel capital" aria-labelledby="futures-capital-title">
+      <div class="panel-head capital-head"><div><h2 id="futures-capital-title">合约组合资金</h2><p>名义敞口受模拟净值约束。自动开仓暂停后，已有仓位继续接受止损检查。</p></div>
+        <div class="capital-actions"><span class="status-chip" id="futures-auto-status">读取中</span>
+          <button type="button" id="f-initialize" class="control-button" disabled>设置起始资金</button>
+          <button type="button" id="f-reset" class="control-button quiet" disabled>重置模拟</button>
+          <button type="button" id="f-history" class="control-button quiet" hidden>历史账本</button>
+        </div>
+      </div>
+      <dl class="capital-values">
+        <div><dt>起始模拟资金</dt><dd id="f-initial">—</dd></div>
+        <div class="capital-emphasis"><dt>当前持仓敞口</dt><dd id="f-gross">—</dd><small id="f-reserved"></small></div>
+        <div><dt>可用模拟资金</dt><dd id="f-free">—</dd><small id="f-lock"></small></div>
+        <div><dt>当前净值</dt><dd id="f-equity">—</dd><small id="f-drawdown"></small></div>
+      </dl>
+      <section class="futures-open" aria-labelledby="f-open-title">
+        <div class="futures-open-heading"><h2 id="f-open-title">当前持仓</h2><p id="f-open-status" role="status"></p></div>
+        <ul id="f-open-lots" class="futures-open-lots"></ul>
+      </section>
+      <div class="portfolio-auto">
+        <div class="auto-overview">
+          <h2>自动合约交易</h2>
+          <div class="futures-activity">
+            <div><strong>最近自动成交</strong><p id="f-last-auto">读取成交记录</p></div>
+            <a class="text-link" href="#f-ledger-title">查看成交明细 ↓</a>
+          </div>
+          <p id="f-cycle"></p><p id="f-coverage"></p><p id="f-cycle-history"></p><p id="f-costs"></p>
+          <ul class="futures-decisions" id="f-decision" aria-label="各合约最新评估"></ul>
+        </div>
+        <form class="portfolio-auto-form futures-settings" id="futures-settings">
+          <div><label for="f-budget">总仓位预算（USD）</label><input id="f-budget" type="number" min="10" max="1000000000" step=".01" required></div>
+          <div><label for="f-risk">每笔风险（%）</label><input id="f-risk" type="number" min=".00000001" max="100" step=".00000001" required><small id="f-risk-preview"></small></div>
+          <div class="portfolio-auto-actions"><button class="control-button portfolio-primary" type="submit" id="f-save" disabled>启动自动开仓</button><button class="control-button quiet" type="button" id="f-pause" hidden>暂停自动开仓</button></div>
+        </form>
+        <p id="f-message" class="portfolio-risk-note" role="status"></p>
+      </div>
+    </section>
+    <div id="f-markets" class="watch" aria-label="永续合约行情"></div>
+    <div class="paper-grid futures-grid">
+      <section class="panel" aria-labelledby="f-ledger-title">
+        <div class="panel-head"><div><h2 id="f-ledger-title">合约仓位与逐笔盈亏</h2><p>标明自动策略或手动来源。未平仓按标记价估值。</p></div></div>
+        <div id="f-lots" class="scroll"></div>
+      </section>
+      <section class="panel" aria-labelledby="f-ticket-title">
+        <div class="panel-head"><div><h2 id="f-ticket-title">手动模拟开仓</h2><p>按当时公开盘口深度撮合，扣除合约吃单费。</p></div></div>
+        <form id="f-order" class="futures-order">
+          <label for="f-asset">合约</label><select id="f-asset" required><option>XRP</option><option>DOGE</option><option>PEPE</option></select>
+          <label for="f-direction">方向</label><select id="f-direction"><option value="1">做多</option><option value="-1">做空</option></select>
+          <label for="f-amount">名义金额（USD）</label><input id="f-amount" type="number" min="10" step=".01" value="100" required>
+          <button class="control-button portfolio-primary" id="f-order-button" type="submit" disabled>模拟开仓</button>
+          <p id="f-order-message" role="status"></p>
+        </form>
+      </section>
+    </div>
+    <section class="panel" aria-labelledby="f-study-title">
+      <div class="panel-head"><div><h2 id="f-study-title">D 组策略验证</h2><p id="f-study-note">读取独立验证结果。</p></div></div>
+      <div id="f-study" class="scroll"></div>
+    </section>
+  </main>
+  <dialog id="f-capital-dialog" class="close-dialog" aria-labelledby="f-capital-heading">
+    <form id="f-capital-form">
+      <h2 id="f-capital-heading">设置 D 组起始资金</h2>
+      <p id="f-capital-note"></p>
+      <div id="f-capital-field">
+        <label class="capital-input-label" for="f-capital-amount">起始模拟资金（USD）</label>
+        <input id="f-capital-amount" type="number" min="0.01" max="1000000000" step="0.01" inputmode="decimal" required>
+      </div>
+      <p id="f-capital-error" class="error" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="f-capital-cancel" class="control-button">返回</button>
+        <button type="submit" id="f-capital-submit" class="control-button portfolio-primary">创建新账本</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="f-history-dialog" class="close-dialog ledger-dialog" aria-labelledby="f-history-heading">
+    <h2 id="f-history-heading">D 组历史账本</h2>
+    <p id="f-history-status" role="status"></p>
+    <select id="f-history-select" aria-label="选择历史账本" disabled></select>
+    <section><h3>历史模拟成交</h3><div id="f-history-lots" class="scroll"></div></section>
+    <form method="dialog" class="dialog-actions"><button class="control-button" autofocus>关闭</button></form>
+  </dialog>
+</body>
+</html>

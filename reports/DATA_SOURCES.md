@@ -16,3 +16,19 @@
 新版 L2 盘口测试使用 Kraken 公布的 CRC32 样例检查十进制保真、同条消息内重复档位更新和删除。另开一条 Kraken L2 连接，以交易所事件时间对照仪表板推送，BTC 55、ETH 51、SOL 56 条可对齐双边样本全部一致。此为本机短时抽样。浏览器另验证了推送中断时的提示及委托禁用、恢复后的启用，以及三种资产的六笔本地模拟成交。 [Kraken L2 协议](https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/book) · [校验示例](https://docs.kraken.com/exchange/guides/websockets/book-checksum-v2)
 
 另外订阅 Kraken Ticker 的 `bbo` 通道进行交叉核对。按交易所时间对齐，在距离 Ticker 两侧更新时间至少 20 ms 的窗口比较买一卖一，BTC 41/41、ETH 29/29、SOL 22/22 一致。 [Kraken Ticker 协议](https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/ticker)
+
+## B 组验证与 C 组采集
+
+B 组从 Kraken 2026 Q2 OHLCVT 归档导入六个 USD 现货产品，每个读取 2,184 根 1 小时 K 线。实验 `8260f40f0f5b` 使用四月预热、五月验证和独立的六月最终测试。五种策略共 30 个验证单元，最终测试尚未执行。 [Kraken 历史归档](https://support.kraken.com/ca/articles/360047124832-downloadable-historical-ohlcvt-open-high-low-close-volume-trades-data)
+
+C 组在本机无凭证读取 DEX Screener 发现的池子，逐池从 GeckoTerminal 读取已收盘的 5 分钟 K 线，区分发现前后的覆盖并保留时间缺口。Jupiter 的公开 GET 报价以 25 USDC 抽样，仅当买卖两向均通过该池才记录同池成本。报价采样不包含链上网络费、优先费或成交确认。三项接入用于本机研究，服务条款和限流按来源分别适用。 [GeckoTerminal API](https://api.geckoterminal.com/docs/index.html) · [API 条款](https://www.coingecko.com/en/api_terms) · [Jupiter 报价 API](https://developers.jup.ag/docs/guides/how-to-build-a-custom-swap-with-metis)
+
+## D 组线性永续
+
+2026 年 11 月 26 日在本机验证了 Kraken Futures 的 XRP、DOGE、PEPE USD 永续合约规格、盘口、标记价、交易 K 线和历史资金费。实时纸上成交走盘口深度，按成交金额计单边 0.05% 吃单费。资金费按持仓数量、每小时绝对资金费率和持仓时长记账。Kraken 对加拿大客户的衍生品交易限制与本机公开行情读取分别核验。 [盘口](https://docs.kraken.com/api-reference/market-data/get-orderbook) · [费率表](https://support.kraken.com/articles/360048917612-fee-schedule) · [合约及资金费](https://support.kraken.com/articles/4844359082772-linear-multi-collateral-derivatives-contract-specifications) · [地域覆盖](https://support.kraken.com/articles/where-is-kraken-licensed-or-regulated)
+
+实验 `130d07e9beaf` 评估 15 个 5 分钟做多组合，使用 10 月 20–23 日预热、10 月 23–30 日验证，10 月 30 日至 11 月 6 日最终测试仍封存，均为 UTC。验证使用每边 0.05% 的滑点假设及历史资金费，历史盘口队列未建模。自动开仓只覆盖通过这轮验证的 PEPE 候选。
+
+做空实验 `18645717b9d7` 复用策略规则，并用倒数 OHLC 生成方向信号。2026 年 10 月 2–30 日 UTC 的四个独立验证周各以 $10,000 开始，使用 $3,000 预算、0.10% 每笔风险。回放计入双边吃单费、假设滑点、历史资金费及标记价止损。加入自动开仓要求至少 12 笔平仓、至少三个净盈利周、平均净收益为正且未突破回撤阈值。15 个做空组合均未通过。最终测试区间仍封存。可用 `.venv/bin/python -m quantlab.futures_research` 复现做空验证。
+
+扩展实验 `a3254b0cab1e` 以同样的四周窗口、费用和筛选条件评估了 BTC、ETH、SOL、AVAX、LINK、SUI 的 60 个多空组合，最终测试保持封存。LINK 动量做空是唯一达到筛选门槛的新增组合，共 39 笔平仓、三个净盈利周。可用 `.venv/bin/python -m quantlab.futures_research --expansion` 复现。
