@@ -1,6 +1,7 @@
 """Record public Kraken trades and verified L2 messages for later event replay."""
 import argparse
-import fcntl
+import errno
+import os
 import json
 import signal
 import sqlite3
@@ -169,6 +170,24 @@ def audit(db):
     return dict(counts)
 
 
+def lock_recorder(lock):
+    """Keep an exclusive nonblocking lock until the caller closes the file."""
+    if os.name == "nt":
+        import msvcrt
+
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno != errno.EACCES:
+                raise
+            raise BlockingIOError("Recorder already running") from exc
+    else:
+        import fcntl
+
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Read-only Kraken L2 and trade recorder")
     parser.add_argument("--db", type=Path, default=Path("data/kraken-ticks.sqlite"))
@@ -190,9 +209,9 @@ def main():
     stop = threading.Event()
     for name in (signal.SIGINT, signal.SIGTERM):
         signal.signal(name, lambda *_: stop.set())
-    with path.with_suffix(".lock").open("a") as lock:
+    with path.with_suffix(".lock").open("a+b") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_recorder(lock)
         except BlockingIOError:
             parser.error("A recorder already owns this database")
         with sqlite3.connect(path) as db:

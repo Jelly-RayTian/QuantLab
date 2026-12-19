@@ -89,7 +89,7 @@ class Store:
                 if column not in columns:
                     db.execute(f"ALTER TABLE fills ADD COLUMN {column} {datatype}")
             for table, additions in (
-                ("portfolio_auto_settings", (("capital_budget", "REAL"), ("startup_bar", "INTEGER"),
+                ("portfolio_auto_settings", (("capital_budget", "REAL"), ("startup_bar", "INTEGER"), ("ai", "INTEGER NOT NULL DEFAULT 0"),
                                              ("timeframe", "TEXT NOT NULL DEFAULT '1h'"))),
                 ("portfolio_auto_lots", (("strategy", "TEXT NOT NULL DEFAULT 'momentum'"),
                                          ("timeframe", "TEXT NOT NULL DEFAULT '1h'"), ("last_signal_bar", "INTEGER"))),

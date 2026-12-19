@@ -1,0 +1,62 @@
+.terminal {width:min(96%,1720px);padding-bottom:24px}
+.market-line,.tools,.foot,.bottom,.tools>div,.symbol,#readout {
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+}
+.market-line,.tools,.foot,.bottom {justify-content:space-between}
+.market-line {padding:22px 8px;gap:16px}
+.market-line small {display:block;color:var(--muted);margin-bottom:4px}
+.market-line strong {font:600 clamp(15px,1.35vw,23px) var(--mono)}
+.symbol {align-items:start;flex-direction:column;gap:2px}
+.terminal select,.terminal button {padding:6px 9px;background:transparent;color:var(--muted);border:1px solid transparent;border-radius:5px;font-size:13px}
+.terminal select {color:var(--ink);padding:2px}
+.terminal option {background:var(--card)}
+#venue {color:var(--muted)}
+#asset {font-size:24px;font-weight:700}
+#workspace {background:#12171f;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+#workspace:fullscreen {display:flex;flex-direction:column;border-radius:0}
+#workspace:fullscreen canvas {flex:1;min-height:0}
+.tools,.foot {padding:10px 14px;border-bottom:1px solid var(--line)}
+.terminal button:hover,.terminal button[aria-pressed=true]{background:var(--accent-wash);color:var(--accent)}
+.terminal button:focus-visible {outline-offset:-2px}
+.tools>div {gap:3px}
+#ma7[aria-pressed=true]{color:#ffd580}
+#ma25[aria-pressed=true]{color:#91caff}
+#ma99[aria-pressed=true]{color:#d7a7ff}
+#readout {font:13px var(--mono);padding:12px 18px;gap:6px 16px;min-height:40px}
+#kline {display:block;width:100%;height:clamp(380px,calc(100dvh - 372px),880px);touch-action:none;cursor:crosshair;outline-offset:-2px}
+.foot,.bottom {font-size:12px;color:var(--muted);border-bottom:0}
+.foot {border-top:1px solid var(--line)}
+.bottom {padding:14px 0}
+#save {border-color:var(--line);margin-left:6px}
+#status[data-warning=true]{color:#ffcb80}
+@media(max-width:800px){
+  .terminal {width:96%}
+  .market-line {display:grid;grid-template-columns:repeat(3,1fr);padding:12px 4px;gap:10px}
+  #asset {font-size:16px}
+  .terminal button {padding:6px;font-size:12px}
+  .tools,.foot {padding:7px}
+  #readout {padding:8px;font-size:11px;gap:4px 8px;min-height:66px}
+  #kline {height:52dvh;min-height:320px}
+  .market-line strong {font-size:clamp(11px,3.3vw,15px)}
+  .bottom {gap:14px}
+  .symbol {min-width:0}
+  .terminal select {max-width:100%}
+}
+
+/* Compact chart surface used by the paper account. */
+.embedded .top,.embedded .symbol,.embedded .bottom {display:none}
+.embedded .terminal {width:100%;padding:0}
+.embedded .market-line {padding:8px 14px 12px;gap:8px;grid-template-columns:repeat(5,1fr)}
+.embedded .market-line strong {font-size:clamp(12px,1.9vw,17px)}
+.embedded #workspace {border:0;border-radius:0;display:flex;flex-direction:column;height:calc(100dvh - 65px)}
+.embedded #workspace:fullscreen {height:100dvh}
+.embedded #kline {min-height:0;flex:1}
+.embedded .tools {padding:6px 10px}
+.embedded .tools button {padding:5px 6px;font-size:12px}
+.embedded #readout {padding:8px 12px;min-height:52px;font-size:12px}
+.embedded .foot {padding:6px 12px}
+@media(max-width:550px){
+ .embedded .market-line {display:flex}
+ .embedded .market-line div:nth-child(4),.embedded .market-line div:nth-child(5){display:none}
+ .embedded #readout {font-size:11px}
+}

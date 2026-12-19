@@ -45,6 +45,7 @@ class Service:
         self.correlation_cache = {}
         self.lock = threading.Lock()
         self.stop = threading.Event()
+        self.book_changed = threading.Event()
         self.portfolio_auto = Automation(self)
         self.dex_research = dex_research.DexResearch(self.store, self.stop)
         self.futures = FuturesPaper(self.store, self.stop)
@@ -63,6 +64,7 @@ class Service:
         with self.lock:
             self.books[book.asset] = book
             self.errors.pop("kraken_stream", None)
+        self.book_changed.set()
 
     def _invalidate_books(self, reason):
         with self.lock:
@@ -89,6 +91,23 @@ class Service:
             })
         return {"group": group, "markets": rows, "at": now, "error": problem,
                 "enabled": self.enabled(group), "book_max_age": paper.BOOK_MAX_AGE}
+
+    def chart(self, params):
+        asset = params.get("asset", ["BTC"])[0]
+        frame = params.get("frame", ["1h"])[0]
+        venue = params.get("venue", ["kraken"])[0]
+        if (asset not in m.ASSETS or frame not in m.FRAMES or
+                venue not in ("kraken", "kraken-perpetual") or
+                (venue == "kraken-perpetual" and frame != "5m")):
+            raise ValueError("不支持的市场、币种或周期")
+        now = int(time.time())
+        step = m.FRAMES[frame]
+        with self.store.connection() as db:
+            rows = db.execute("""SELECT ts,o,h,l,c,v FROM bars
+                WHERE venue=? AND asset=? AND frame=? AND ts<=?
+                ORDER BY ts DESC LIMIT 1500""", (venue,asset,frame,now-step)).fetchall()
+        return dict(asset=asset, frame=frame, step=step, venue=venue, now=now,
+                    bars=[list(row) for row in reversed(rows)])
 
     def market_series(self, group, asset):
         if not self.enabled(group) or asset not in m.GROUPS[group]:
@@ -292,9 +311,15 @@ class Service:
         def stream():
             live_book.follow(self.active, self.stop, self._put_book, self._invalidate_books)
 
+        def monitor_stops():
+            while not self.stop.is_set():
+                self.book_changed.wait(1)
+                self.book_changed.clear()
+                self.portfolio_auto.process_exits()
+                self.stop.wait(.1)
+
         def portfolio_orders():
             while not self.stop.is_set():
-                self.portfolio_auto.process_exits()
                 for group in ("A", "B"):
                     try:
                         if self.portfolio_auto.process_ready_bar(group):
@@ -305,7 +330,7 @@ class Service:
                             self.errors[f"portfolio/start-{group}"] = str(exc)
                 self.stop.wait(1)
 
-        for task in (stream, equity, portfolio_orders, self.candle_loop, self.discovery_loop, self.futures.run):
+        for task in (stream, equity, monitor_stops, portfolio_orders, self.candle_loop, self.discovery_loop, self.futures.run):
             threading.Thread(target=task, daemon=True, name=task.__name__).start()
 
     @staticmethod

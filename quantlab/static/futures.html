@@ -11,7 +11,7 @@
   <header class="top">
     <div class="shell bar">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>QuantLab</a>
-      <nav class="view-nav" aria-label="终端视图"><a class="tab" href="/">模拟交易</a></nav>
+      <nav class="view-nav" aria-label="终端视图"><a class="tab" href="/chart">K 线</a><a class="tab" href="/">模拟交易</a><a class="tab" href="/?view=research">实验研究</a><a class="tab" href="/futures" aria-current="page">永续合约</a><a class="tab" href="/lab">策略评估</a></nav>
       <div class="top-right"><span class="connection" id="futures-feed" role="status"><i></i><span>连接行情中</span></span><span class="stamp">纸上模拟</span></div>
     </div>
   </header>
@@ -61,10 +61,18 @@
         <p id="f-message" class="portfolio-risk-note" role="status"></p>
       </div>
     </section>
+    <div class="desk-strip">
+      <strong>合约行情</strong><a id="perp-chart" class="control-button" href="/chart?venue=kraken-perpetual">合约 K 线 ↗</a>
+      <div class="desk-actions">
+        <input id="contract-query" type="search" placeholder="搜索合约" aria-label="搜索合约">
+        <select id="contract-sort" aria-label="合约排序"><option value="default">默认排序</option><option value="high">资金费率从高到低</option><option value="low">资金费率从低到高</option></select>
+      </div>
+    </div>
     <div id="f-markets" class="watch" aria-label="永续合约行情"></div>
     <div class="paper-grid futures-grid">
       <section class="panel" aria-labelledby="f-ledger-title">
-        <div class="panel-head"><div><h2 id="f-ledger-title">合约仓位与逐笔盈亏</h2><p>标明自动策略或手动来源。未平仓按标记价估值。</p></div></div>
+        <div class="panel-head"><div><h2 id="f-ledger-title">合约仓位与逐笔盈亏</h2><p>标明自动策略或手动来源。未平仓按标记价估值。</p></div>
+          <select id="lot-filter" aria-label="筛选逐笔盈亏"><option value="all">全部记录</option><option value="open">持仓中</option><option value="closed">已平仓</option><option value="manual">手动</option><option value="auto">自动</option></select></div>
         <div id="f-lots" class="scroll"></div>
       </section>
       <section class="panel" aria-labelledby="f-ticket-title">

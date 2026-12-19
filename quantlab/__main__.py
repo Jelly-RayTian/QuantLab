@@ -6,12 +6,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import markets, probes, research
+from . import lab, markets, probes, research
 from .service import Service
 from .store import Store
 
 STATIC = Path(__file__).parent / "static"
 FILES = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+         "/chart": ("chart.html", "text/html"), "/chart.css": ("chart.css", "text/css"),
+         "/chart.js": ("chart.js", "application/javascript"),
+         "/lab": ("lab.html", "text/html"), "/lab.js": ("lab.js", "application/javascript"),
+         "/lab.css": ("lab.css", "text/css"),
          "/app.js": ("app.js", "application/javascript"), "/futures": ("futures.html", "text/html"),
          "/futures.js": ("futures.js", "application/javascript")}
 
@@ -34,8 +38,9 @@ def serve(path, port, group_b):
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            ancestors = "'self'" if urlsplit(self.path).path == "/chart" else "'none'"
             self.send_header("Content-Security-Policy",
-                             "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+                             f"default-src 'self'; frame-ancestors {ancestors}; object-src 'none'; base-uri 'none'")
             self.end_headers()
             self.wfile.write(content)
 
@@ -72,6 +77,16 @@ def serve(path, port, group_b):
             if url.path in FILES:
                 name, mime = FILES[url.path]
                 self.respond((STATIC / name).read_bytes(), mime)
+            elif url.path == "/api/chart":
+                try:
+                    self.json(service.chart(parse_qs(url.query)))
+                except ValueError as exc:
+                    self.json({"error": str(exc)}, 400)
+            elif url.path == "/api/lab":
+                try:
+                    self.json(lab.report(service.store, parse_qs(url.query)))
+                except (ValueError, ArithmeticError) as exc:
+                    self.json({"error": str(exc)}, 400)
             elif url.path == "/api/futures-state":
                 self.json(service.futures.snapshot())
             elif url.path == "/api/futures-history":
@@ -142,7 +157,7 @@ def serve(path, port, group_b):
                     self.json(service.portfolio_auto.configure(request["group"], request["account"],
                                                               request["enabled"], request["risk_pct"],
                                                               request.get("capital_budget"), request.get("start_now", False),
-                                                              request.get("timeframe")))
+                                                              request.get("timeframe"), request.get("ai")))
                     return
                 if not re.fullmatch(r"[A-Za-z0-9-]{16,80}", request["request_id"]):
                     raise ValueError("Invalid request ID")

@@ -500,6 +500,9 @@ class FuturesPaper:
             if reason:
                 try:
                     self.close(lot["id"], reason + "/" + lot["id"], reason)
+                    # Revalue after each fill before forcing any further exits.
+                    with self.store.connection() as db:
+                        equity, gross, _ = valuation(account(db), open_lots(db), quotes)
                     self._set_error(lot["asset"])
                 except (ValueError,OSError,KeyError) as exc:
                     self._set_error(lot["asset"],exc)
@@ -525,21 +528,35 @@ class FuturesPaper:
                 self.candle_jobs[asset] = pool.submit(market.candles,asset,end)
 
     def run(self):
+        threading.Thread(target=self._monitor, daemon=True, name="futures-risk").start()
         with ThreadPoolExecutor(max_workers=4) as readers:
             self._run(readers)
 
-    def _run(self, readers):
+    def _monitor(self):
         while not self.stop.is_set():
             try:
                 quotes = market.quotes()
                 with self.lock:
                     self.quotes = quotes
-                if not self.steps:
-                    self.steps = market.instruments()
                 self._risk(quotes)
                 self._set_error("feed")
             except (ValueError,OSError,KeyError,TypeError) as exc:
                 self._set_error("feed",exc)
+            self.stop.wait(3)
+
+    def _run(self, readers):
+        while not self.stop.is_set():
+            if not self.steps:
+                try:
+                    self.steps = market.instruments()
+                    self._set_error("instruments")
+                except (ValueError,OSError,KeyError,TypeError) as exc:
+                    self._set_error("instruments", exc)
+                    self.stop.wait(3)
+                    continue
+            if not self.quote_map():
+                self.stop.wait(.25)
+                continue
             now = time.time()
             end = int(now)//market.STEP*market.STEP
             if self.stop.is_set():

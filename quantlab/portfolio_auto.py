@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 
-from . import catalog, markets, paper
+from . import advisor, catalog, markets, paper
 
 STRATEGY = "momentum"
 FRAME = "1h"
@@ -22,7 +22,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS portfolio_auto_settings (
  account TEXT PRIMARY KEY REFERENCES accounts(id),
  enabled INTEGER NOT NULL, risk_pct REAL NOT NULL, start_after REAL NOT NULL, capital_budget REAL,
- startup_bar INTEGER, timeframe TEXT NOT NULL DEFAULT '1h'
+ startup_bar INTEGER, ai INTEGER NOT NULL DEFAULT 0, timeframe TEXT NOT NULL DEFAULT '1h'
 );
 CREATE TABLE IF NOT EXISTS portfolio_auto_lots (
  account TEXT NOT NULL REFERENCES accounts(id), asset TEXT NOT NULL,
@@ -131,7 +131,7 @@ class Automation:
     def __init__(self, service):
         self.service = service
 
-    def configure(self, group, account, enabled, risk_pct, capital_budget=None, start_now=False, timeframe=None):
+    def configure(self, group, account, enabled, risk_pct, capital_budget=None, start_now=False, timeframe=None, ai=None):
         if (type(enabled) is not bool or type(start_now) is not bool or (start_now and not enabled)
                 or not self.service.enabled(group)):
             raise ValueError("This group cannot configure portfolio automation")
@@ -141,7 +141,7 @@ class Automation:
         with self.service.store.connection(write=True) as db:
             if self.service._portfolio_account(db, group) != account:
                 raise ValueError("This portfolio has changed; reload and try again")
-            previous = db.execute("SELECT capital_budget,startup_bar,timeframe FROM portfolio_auto_settings WHERE account=?",
+            previous = db.execute("SELECT capital_budget,startup_bar,timeframe,ai FROM portfolio_auto_settings WHERE account=?",
                                   (account,)).fetchone()
             if capital_budget is None and previous:
                 capital_budget = previous["capital_budget"]
@@ -150,11 +150,19 @@ class Automation:
             now = time.time()
             prior_frame = previous["timeframe"] if previous else FRAME
             frame = prior_frame if timeframe is None else timeframe
+            previous_ai = bool(previous and previous["ai"])
+            if ai is None:
+                ai = previous_ai
+            if type(ai) is not bool or (ai and (group != "A" or frame != FRAME or capital_budget is None)):
+                raise ValueError("AI 模拟只支持 A 组、1 小时线和已设置预算的账户")
+            if frame != FRAME and db.execute(
+                    "SELECT 1 FROM portfolio_auto_lots WHERE account=? AND strategy=?", (account,advisor.KEY)).fetchone():
+                raise ValueError("模型持仓退出前请保留 1 小时周期")
             if frame not in PORTFOLIO_FRAMES:
                 raise ValueError("Unknown portfolio timeframe")
             if enabled and frame != FRAME and (capital_budget is None or not validated_strategies(db, group, now, frame)):
                 raise ValueError("No eligible validation results for this group's timeframe")
-            changed = frame != prior_frame
+            changed = frame != prior_frame or ai != previous_ai
             startup_bar = previous["startup_bar"] if previous and enabled else None
             if start_now:
                 if capital_budget is None:
@@ -176,7 +184,8 @@ class Automation:
                                    AND portfolio_auto_settings.timeframe=excluded.timeframe
                                    THEN portfolio_auto_settings.start_after ELSE excluded.start_after END
                 """, (account, int(enabled), risk_pct, now, capital_budget, startup_bar, frame))
-        return {"enabled": enabled, "risk_pct": risk_pct, "capital_budget": capital_budget,
+            db.execute("UPDATE portfolio_auto_settings SET ai=? WHERE account=?", (int(ai), account))
+        return {"enabled": enabled, "ai": ai, "risk_pct": risk_pct, "capital_budget": capital_budget,
                 "startup_bar": startup_bar, "timeframe": frame}
 
     def lot(self, db, account, asset):
@@ -199,12 +208,19 @@ class Automation:
         now = time.time()
         coverage = {cycle: sorted(validated_strategies(db, group, now, cycle)) if available else []
                     for cycle in PORTFOLIO_FRAMES}
+        insights = {}
+        if group == "A" and available:
+            end = int(now)//advisor.STEP*advisor.STEP
+            for asset in markets.GROUPS[group]:
+                rows = db.execute("""SELECT ts,o,h,l,c,v FROM bars WHERE venue='kraken' AND asset=?
+                    AND frame='1h' AND ts<? ORDER BY ts DESC LIMIT ?""", (asset,end,advisor.LENGTH)).fetchall()
+                insights[asset] = advisor.signal(db, [markets.Bar(*r) for r in reversed(rows)],end)
         step = markets.FRAMES[frame]
         startup_pending = bool(config and config["enabled"] and not group_paused
                                and config["startup_bar"] == int(now) // step * step)
         risk_base = min(equity, capital_budget) if equity is not None and capital_budget is not None else equity
         return {
-            "available": available,
+            "available": available, "ai": bool(config and config["ai"]), "insights": insights,
             "enabled": bool(config and config["enabled"]), "group_paused": group_paused, "risk_pct": risk_pct,
             "risk_configured": config is not None, "recommended_risk_pct": recommended_risk(capital_budget),
             "risk_recommendation": {"max_pct": DEFAULT_RISK_PCT, "max_loss": RECOMMENDED_MAX_LOSS,
@@ -322,6 +338,9 @@ class Automation:
 
     @staticmethod
     def _window(db, bars, end, key, frame=FRAME):
+        if key == advisor.KEY:
+            result = advisor.signal(db, bars, end)
+            return (bars[-advisor.LENGTH:], result["target"]) if "target" in result else ((), None)
         plugin = catalog.require(key)
         length = max(plugin.lookback, ATR_BARS + 1)
         window = bars[-length:]
@@ -401,7 +420,8 @@ class Automation:
             end = int(now) // step * step
             if not self._can_evaluate(db, group, config, end, now):
                 return
-            ranked = validated_strategies(db, group, now if config["startup_bar"] == end else end, frame)
+            ranked = ({asset: [(0, advisor.KEY)] for asset in markets.GROUPS[group]} if config["ai"]
+                      else validated_strategies(db, group, now if config["startup_bar"] == end else end, frame))
             lots = {row["asset"] for row in db.execute(
                 "SELECT asset FROM portfolio_auto_lots WHERE account=? AND timeframe=?", (account, frame))}
             held = paper.account_positions(db, account)
@@ -431,7 +451,8 @@ class Automation:
             end = int(now) // step * step
             if not self._can_evaluate(db, group, config, end, now):
                 return
-            ranked = validated_strategies(db, group, now if config["startup_bar"] == end else end, frame)
+            ranked = ({asset: [(0, advisor.KEY)] for asset in markets.GROUPS[group]} if config["ai"]
+                      else validated_strategies(db, group, now if config["startup_bar"] == end else end, frame))
             holdings = paper.account_positions(db, account)
             lots = {row["asset"]: dict(row) for row in db.execute(
                 "SELECT * FROM portfolio_auto_lots WHERE account=?", (account,))}
@@ -447,13 +468,13 @@ class Automation:
                 lot = lots.get(asset)
                 if lot:
                     key = lot["strategy"]
-                    target = (self._window(db, bars, end, key, frame)[1] if asset in closed and key in catalog.CATALOG
-                              and catalog.strategy_state(key) == "enabled" else None)
+                    target = (self._window(db, bars, end, key, frame)[1] if asset in closed and
+                              (key == advisor.KEY or (key in catalog.CATALOG and catalog.strategy_state(key) == "enabled")) else None)
                     decisions[asset] = ("exit_requested" if target == 0 or lot["exit_reason"] else "holding", key)
                 elif asset in holdings:
                     decisions[asset] = ("manual_holding", None)
                 elif asset in closed:
-                    decisions[asset] = ("no_signal", None)
+                    decisions[asset] = ("no_signal", advisor.KEY if config["ai"] else None)
                     for rank in ranked[asset]:
                         key = rank[-1]
                         window, target = self._window(db, bars, end, key, frame)
@@ -523,7 +544,10 @@ class Automation:
                 except ValueError as exc:
                     self._record(db, account, asset, end, f"rejected: {exc}", rank[-1], frame=frame)
                     continue
-                cap_cents = round(min(plan.amount, maximum) * 100)
+                # Scale new risk down between 5% and the existing 15% halt.
+                dd = max(0., 1 - equity / root["peak"])
+                scale = min(1., max(0., (paper.MAX_DRAWDOWN-dd) / .10))
+                cap_cents = round(min(plan.amount * scale, maximum) * 100)
                 if cap_cents < paper.MIN_TICKET * 100:
                     self._record(db, account, asset, end, "below_minimum", rank[-1], frame=frame)
                 else:

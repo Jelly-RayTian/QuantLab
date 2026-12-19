@@ -11,9 +11,10 @@
   <header class="top">
     <div class="shell bar">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>QuantLab</a>
-      <nav class="view-nav" aria-label="终端视图">
+      <nav class="view-nav" aria-label="终端视图"><a class="tab" href="/chart">K 线</a>
         <button id="tab-paper" class="tab" aria-pressed="true">模拟交易</button>
         <button id="tab-research" class="tab" aria-pressed="false">实验研究</button>
+        <a class="tab" href="/futures">永续合约</a><a class="tab" href="/lab">策略评估</a>
       </nav>
       <div class="top-right"><span class="connection" id="connection" role="status" data-status="waiting"><i></i><span>连接行情中</span></span><span class="stamp">模拟模式</span></div>
     </div>
@@ -45,6 +46,7 @@
           <div><dt>当前净值</dt><dd id="equity">—</dd><small id="capital-return"></small></div>
         </dl>
         <p id="capital-status" class="action-note" role="status" hidden></p>
+        <details id="auto-drawer"><summary>自动模拟设置 <span id="auto-indicator"></span></summary>
         <section id="portfolio-auto-panel" class="portfolio-auto" aria-labelledby="portfolio-auto-heading">
           <div class="auto-overview">
             <div class="automation-name" id="portfolio-auto-heading">组合自动模拟 <span id="portfolio-auto-status" class="status-chip">读取中</span></div>
@@ -61,6 +63,10 @@
             <p id="portfolio-message" class="action-note" role="status" hidden></p>
           </div>
           <form id="portfolio-auto-form" class="portfolio-auto-form">
+            <div id="model-field"><label for="model-mode">自动决策方式</label>
+              <select id="model-mode"><option value="rules">已验证策略</option><option value="ridge">AI · 本地岭回归</option></select>
+              <small>AI 按小时管理 A 组模拟资金，已有仓位沿用入场策略。</small>
+            </div>
             <div><label for="portfolio-cash-budget">自动交易预算（USD）</label>
               <input id="portfolio-cash-budget" type="number" min="0.01" max="1000000000" step="0.01" inputmode="decimal" placeholder="例如 3000" required>
               <small>全组自动持仓上限</small>
@@ -89,6 +95,7 @@
           </form>
           <p class="portfolio-risk-note">有多个合格信号时分配到多个仓位。买入手续费计入预算，卖出后额度可复用。实际止损可能因跳价或流动性不足而超过计划金额。</p>
         </section>
+        </details>
         <section id="dex-watch-panel" class="portfolio-auto dex-watch" aria-labelledby="dex-watch-heading" hidden>
           <div class="auto-overview">
             <div class="automation-name" id="dex-watch-heading">C 组链上行情观察 <span class="status-chip" id="dex-watch-status">读取中</span></div>
@@ -112,19 +119,60 @@
           </div>
         </div>
       </section>
-      <div id="watch" class="watch" aria-label="现货行情"></div>
+      <div class="desk-strip" id="spot-tools">
+          <strong>现货行情</strong>
+          <div class="desk-actions">
+            <a class="control-button" id="chart-link" href="/chart">专业 K 线 ↗</a><a class="control-button quiet" id="study-link" href="/lab">评估策略 ↗</a>
+            <button class="control-button" id="alert-toggle" aria-expanded="false" aria-controls="alert-desk">价格提醒 · 0</button>
+          </div>
+        </div>
+        <div class="panel" id="alert-desk" hidden>
+          <form id="alert-form" class="desk-strip">
+            <label>当前标的 <b id="alert-asset"></b></label>
+            <select id="alert-side" aria-label="触发方向"><option value="up">达到或高于</option><option value="down">达到或低于</option></select>
+            <input id="alert-price" type="number" min="0.000000000001" step="any" required placeholder="目标价 USD" aria-label="目标价 USD">
+            <button class="control-button">添加提醒</button>
+          </form>
+          <small>仅在当前页面、当前组监测有效盘口中间价。提醒只触发一次，不会下单。</small>
+          <ul id="alert-list"></ul>
+        </div>
+        <div id="alert-flash" role="status" hidden></div>
+        <div id="watch" class="watch" aria-label="现货行情"></div>
       <div class="paper-grid">
         <section class="panel curve-panel">
           <div class="panel-head chart-head">
             <div><h2 id="chart-title">BTC / USD</h2><p id="chart-note">Kraken · 已收盘 1 分钟 K 线</p></div>
-            <div class="segmented" aria-label="图表类型"><button id="chart-market" aria-pressed="true">行情走势</button><button id="chart-equity" aria-pressed="false">组合净值</button></div>
+            <div class="segmented" aria-label="图表类型"><button id="chart-candles" aria-pressed="true">K 线</button><button id="chart-market" aria-pressed="true">行情走势</button><button id="chart-equity" aria-pressed="false">组合净值</button></div>
           </div>
-          <div class="chart-content">
+          <iframe id="home-chart" title="当前交易对 K 线、均线与成交量" allowfullscreen></iframe>
+          <div class="chart-content" hidden>
             <div class="chart-summary"><strong id="chart-value">—</strong><span id="chart-change"></span></div>
+            <div class="desk-strip" id="chart-tools">
+              <span id="range-info"></span>
+              <div class="segmented" id="periods" aria-label="显示最近的时间范围">
+                <button data-period="5">5 分钟</button><button data-period="15">15 分钟</button><button data-period="0" aria-pressed="true">全部</button>
+              </div>
+            </div>
             <div class="plot"><canvas id="curve" tabindex="0" role="img" aria-label="价格趋势图。聚焦后按方向键浏览数据点。"></canvas><output id="chart-hover" hidden></output></div>
           </div>
         </section>
-        <section class="panel ticket">
+        <aside class="panel assistant-panel" id="assistant-panel">
+          <div class="panel-head"><div><h2>AI 模拟助手</h2><p>本地岭回归 · 每小时评估</p></div><span class="status-chip" id="agent-mode"></span></div>
+          <div class="agent-body">
+            <div class="agent-row"><b id="agent-asset"></b><strong id="agent-action">分析中</strong></div>
+            <p id="agent-reason"></p>
+            <dl id="agent-stats"></dl>
+            <div id="agent-log"></div>
+            <p id="agent-note"></p>
+            <button type="button" id="agent-setup" class="control-button portfolio-primary">设置 AI 自动模拟</button>
+            <details><summary>模型如何决策</summary>
+              <p>用最近 384 根连续小时线的价格和成交量训练。用 20 个不重叠的 6 小时窗口检查平均绝对误差。只有误差低于零收益基准、预测超过双边手续费、0.1% 缓冲和近期误差之和才考虑开仓。预测非正时请求退出模型仓位。仅供模拟，预测可能出错。</p>
+            </details>
+          </div>
+        </aside>
+      </div>
+      <details class="panel ticket" id="manual-drawer">
+        <summary>手动模拟委托</summary>
           <div class="panel-head"><div><h2>模拟委托</h2><p id="order-note">按 Kraken 可见深度模拟成交</p></div><span class="ticket-mark" aria-hidden="true">↗</span></div>
           <form id="order">
             <div class="segmented side-switch" aria-label="委托方向">
@@ -143,9 +191,9 @@
             <button type="submit" id="submit-order" disabled>模拟买入 <span aria-hidden="true">↗</span></button>
           </form>
           <p id="order-result" role="status"></p>
-        </section>
-      </div>
+      </details>
       <section class="metrics" aria-label="组合指标">
+        <div><span>持仓市值占净值</span><strong id="allocation">—</strong><small id="allocation-note">等待估值</small></div>
         <div><span>日频 Sharpe</span><strong id="sharpe">—</strong><small>风险调整后收益</small></div>
         <div><span>最大回撤</span><strong id="drawdown">—</strong><small id="risk">买入暂停阈值 15%</small></div>
         <div><span>累计执行成本</span><strong id="cost">—</strong><small id="fee-slip">手续费与滑点 —</small></div>

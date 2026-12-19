@@ -171,9 +171,11 @@ function prepareCards() {
 function selectAsset(asset) {
   if (!assetGroups[group].includes(asset)) return;
   selectedAsset = asset;
+  syncTools();
   $('asset').value = asset;
   for (const [key, card] of cardNodes) card.button.setAttribute('aria-pressed', String(key === asset));
-  selectChart('market');
+  selectChart('candles');
+  renderAgent();
   orderPreview();
   refreshQuoteDisplay();
 }
@@ -196,7 +198,7 @@ function drawSpark(card) {
   const marks = card.samples.map((item) => item[1]);
   const low = Math.min(...marks), high = Math.max(...marks);
   const start = card.samples[0][0], duration = card.samples.at(-1)[0] - start;
-  ctx.strokeStyle = marks.at(-1) > marks[0] ? '#168463' : marks.at(-1) < marks[0] ? '#ba5267' : '#6f60ed';
+  ctx.strokeStyle = marks.at(-1) > marks[0] ? '#47d9ae' : marks.at(-1) < marks[0] ? '#ff8191' : '#85c7ff';
   ctx.lineWidth = 1.6;
   ctx.lineJoin = 'round';
   ctx.beginPath();
@@ -220,6 +222,7 @@ function refreshQuoteDisplay() {
   const rows = packet?.markets || [];
   const live = rows.filter(row => active && row.fresh &&
     packet.at - Math.min(row.event_at, row.seen) + elapsed <= (packet.book_max_age ?? 12));
+  checkAlerts(live, packet?.group);
   const verified = new Set(live.map(row => row.asset));
   const watched = state?.portfolio_auto.validated_assets || [];
   const waiting = watched.filter(asset => !verified.has(asset));
@@ -362,8 +365,17 @@ async function loadSeries(force = false) {
 
 function selectChart(mode) {
   chartMode = group === 'C' ? 'equity' : mode;
-  $('chart-market').disabled = group === 'C';
-  for (const item of ['market','equity']) $('chart-' + item).setAttribute('aria-pressed', String(item === chartMode));
+  $('chart-market').disabled = $('chart-candles').disabled = group === 'C';
+  const candles = chartMode === 'candles';
+  $('home-chart').hidden = !candles;
+  document.querySelector('.chart-content').hidden = candles;
+  if(candles){
+    const src='/chart?embed=1&frame=1h&asset='+encodeURIComponent(selectedAsset);
+    if($('home-chart').getAttribute('src')!==src)$('home-chart').src=src;
+    text('chart-title',selectedAsset+' / USD');
+    text('chart-note','Kraken 现货 · 已收盘 K 线 · UTC');
+  }
+  for (const item of ['candles','market','equity']) $('chart-' + item).setAttribute('aria-pressed', String(item === chartMode));
   hover = null;
   scheduleCurve();
   if (chartMode === 'market') loadSeries();
@@ -382,8 +394,13 @@ function curve() {
   const tooltip = $('chart-hover');
   if (!sized) return;
   const {ctx, width, height} = sized;
+  if(chartMode==='candles')return;
   const isMarket = chartMode === 'market';
-  const points = isMarket ? marketPoints : state?.group === group ? state.curve : [];
+  const source = isMarket ? marketPoints : state?.group === group ? state.curve : [];
+  const period = Number($('periods').querySelector('[aria-pressed=true]').dataset.period);
+  const points = period ? source.filter(p => p[0] >= source.at(-1)[0]-period*60) : source;
+  const visible = points.map(p=>p[1]);
+  text('range-info', visible.length ? '高 '+usd(Math.max(...visible))+'　低 '+usd(Math.min(...visible)) : '暂无区间数据');
   text('chart-title', isMarket ? selectedAsset + ' / USD' : '组合净值');
   text('chart-note', isMarket ? 'Kraken 现货 · 最近 30 分钟 · 1 分钟已收盘价'
     : '组合账本 · 最近 2.5 小时 · 最多每 15 秒一个点');
@@ -394,7 +411,7 @@ function curve() {
   tooltip.hidden = true;
   chartLayout = null;
   ctx.font = '11px ' + getComputedStyle(document.body).fontFamily;
-  ctx.fillStyle = '#606984';
+  ctx.fillStyle = '#a2b0c3';
   if (points.length < 2) {
     ctx.fillText(isMarket ? '等待已收盘的历史 K 线' : '收集组合净值中', 8, height / 2);
     return;
@@ -412,7 +429,7 @@ function curve() {
   const x = (t) => left + (t - points[0][0]) / duration * (right - left);
   const y = (v) => bottom - (v - low) / range * (bottom - top);
   chartLayout = {points, x};
-  ctx.strokeStyle = '#ececf7';
+  ctx.strokeStyle = '#2b3442';
   ctx.lineWidth = 1;
   for (const value of ticks) {
     ctx.beginPath(); ctx.moveTo(left, y(value)); ctx.lineTo(right, y(value)); ctx.stroke();
@@ -425,8 +442,8 @@ function curve() {
     segments.at(-1).push(point);
   });
   const shade = ctx.createLinearGradient(0, top, 0, bottom);
-  shade.addColorStop(0, '#7666fa37');
-  shade.addColorStop(1, '#7666fa04');
+  shade.addColorStop(0, '#85c7ff37');
+  shade.addColorStop(1, '#85c7ff04');
   const trace = (segment) => {
     ctx.beginPath();
     segment.forEach(([time, value], i) => i ? ctx.lineTo(x(time), y(value)) : ctx.moveTo(x(time), y(value)));
@@ -439,14 +456,14 @@ function curve() {
     ctx.fillStyle = shade;
     ctx.fill();
     trace(segment);
-    ctx.strokeStyle = '#5b47ee';
+    ctx.strokeStyle = '#85c7ff';
     ctx.lineWidth = 2.2;
     ctx.lineJoin = 'round';
     ctx.stroke();
   }
   const tail = points.at(-1);
-  ctx.beginPath(); ctx.arc(x(tail[0]), y(tail[1]), 4, 0, Math.PI * 2); ctx.fillStyle = '#5b47ee'; ctx.fill();
-  ctx.textAlign = 'left'; ctx.fillStyle = '#606984';
+  ctx.beginPath(); ctx.arc(x(tail[0]), y(tail[1]), 4, 0, Math.PI * 2); ctx.fillStyle = '#85c7ff'; ctx.fill();
+  ctx.textAlign = 'left'; ctx.fillStyle = '#a2b0c3';
   ctx.fillText(at(points[0][0]), left, height - 9);
   ctx.textAlign = 'right';
   ctx.fillText(at(tail[0]), right, height - 9);
@@ -455,9 +472,9 @@ function curve() {
   const point = points[i], cursor = x(point[0]);
   ctx.setLineDash([3, 3]);
   ctx.beginPath(); ctx.moveTo(cursor, top); ctx.lineTo(cursor, bottom);
-  ctx.strokeStyle = '#8b80c4'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.strokeStyle = '#85c7ff'; ctx.lineWidth = 1; ctx.stroke();
   ctx.setLineDash([]);
-  ctx.beginPath(); ctx.arc(cursor, y(point[1]), 4, 0, Math.PI * 2); ctx.fillStyle = '#5b47ee'; ctx.fill();
+  ctx.beginPath(); ctx.arc(cursor, y(point[1]), 4, 0, Math.PI * 2); ctx.fillStyle = '#85c7ff'; ctx.fill();
   tooltip.value = at(point[0]) + ' · ' + usd(point[1]);
   tooltip.hidden = false;
   tooltip.classList.toggle('chart-hover-end', cursor >= width / 2);
@@ -738,20 +755,27 @@ function renderPortfolioAuto() {
     riskInput.value = model.risk_pct;
     timeframe.value = savedFrame;
   }
+  $('model-field').hidden=group!=='A';
+  if(!portfolioSettingsEdited)$('model-mode').value=model?.ai?'ridge':'rules';
+  const aiDraft=group==='A' && $('model-mode').value==='ridge';
+  if(aiDraft)timeframe.value='1h';
+  $('model-mode').disabled=portfolioPending || !model?.available;
   const suggestedRisk = portfolioRecommendedRisk(model, capitalInput);
   if (portfolioFollowRisk && suggestedRisk !== null) riskInput.value = portfolioRiskFormat.format(suggestedRisk);
   const legacy = model?.enabled && !isNumber(model.capital_budget);
   let mode = !model?.available ? 'inactive' : !model.enabled ? 'off' : model.group_paused ? 'paused' : 'active';
   if (mode === 'active' && !legacy) {
-    if (!model.validated_assets.length) mode = 'waiting';
+    if (!model.ai && !model.validated_assets.length) mode = 'waiting';
     else if (model.startup_pending) mode = 'checking';
   }
+  $('auto-indicator').dataset.mode = mode;
+  text('auto-indicator', model?.enabled ? '已开启 · 展开管理' : '未开启');
   $('portfolio-auto-status').dataset.mode = mode;
   text('portfolio-auto-status', !model ? '读取中' : {
     inactive:'本组不可用', off:'未启动', paused:'本组已暂停', active:'运行中',
     checking:'正在检查信号', waiting:'等待策略验证',
   }[mode]);
-  text('portfolio-strategy-note', legacy ? '当前运行 1 小时动量 · 保存预算后切换到自动选策略' :
+  text('portfolio-strategy-note', model?.ai ? 'AI · 小时评估 BTC、ETH、SOL' : legacy ? '当前运行 1 小时动量 · 保存预算后切换到自动选策略' :
     model?.validated_assets.length ? durations[savedFrame] + '可选策略覆盖 · ' + model.validated_assets.join(' · ') :
     model?.available ? '等待本组 ' + durations[savedFrame] + '策略验证' : '自动选择有验证记录的策略');
   text('portfolio-pool-total', money(model?.capital_budget));
@@ -768,12 +792,12 @@ function renderPortfolioAuto() {
   recommendation.textContent = suggestedRisk === null ? '用建议值' : '建议 ' + portfolioRiskFormat.format(suggestedRisk) + '%';
   recommendation.disabled = portfolioPending || !model?.available;
   riskInput.disabled = capitalInput.disabled = portfolioPending || !model?.available;
-  timeframe.disabled = portfolioPending || !model?.available;
+  timeframe.disabled = aiDraft || portfolioPending || !model?.available;
   text('portfolio-frame-note', timeframe.value !== savedFrame ? '未保存 · 当前 ' + durations[savedFrame]
     : frameOptions.length > 1 ? '每根收盘后评估' : '短周期等待合格结果');
   $('portfolio-start').disabled = portfolioPending || !model?.available;
   text('portfolio-start', model?.enabled && !model.group_paused ? '保存预算和风险' : '启动自动模拟');
-  $('portfolio-check').hidden = !model?.enabled || model.group_paused || legacy || !model.validated_assets.length;
+  $('portfolio-check').hidden = !model?.enabled || model.group_paused || legacy || (!model.ai && !model.validated_assets.length);
   $('portfolio-check').disabled = portfolioPending || model?.startup_pending;
   $('portfolio-start-scope').hidden = !model?.available || !model.group_paused;
   $('portfolio-stop').hidden = !model?.enabled;
@@ -827,12 +851,13 @@ async function savePortfolioAuto(enabled, checkOnly = false) {
   const useDraft = enabled && !checkOnly;
   const risk = useDraft ? $('portfolio-risk').value : state.portfolio_auto.risk_pct;
   const capital = useDraft ? $('portfolio-cash-budget').value : state.portfolio_auto.capital_budget;
+  const ai = useDraft ? group==='A' && $('model-mode').value==='ridge' : !!state.portfolio_auto.ai;
   const timeframe = useDraft ? $('portfolio-timeframe').value : state.portfolio_auto.timeframe;
   renderPortfolioAuto();
   actionMessage('portfolio-message', '');
   try {
     const result = await paperRequest('/api/paper-auto-settings', {
-      group:selected, account, enabled, risk_pct:risk, capital_budget:capital, start_now:startNow, timeframe,
+      group:selected, account, enabled, risk_pct:risk, capital_budget:capital, start_now:startNow, timeframe, ai,
     });
     stateVersion++;
     if (selected === group && account === state?.account.id) {
@@ -841,6 +866,7 @@ async function savePortfolioAuto(enabled, checkOnly = false) {
         portfolioFollowRisk = false;
       }
       const model = state.portfolio_auto;
+      model.ai = !!result.ai;
       model.enabled = result.enabled;
       model.risk_pct = result.risk_pct;
       model.capital_budget = result.capital_budget;
@@ -980,8 +1006,13 @@ function renderPaper() {
   renderAutomation();
   renderCapitalActions();
   renderPortfolioAuto();
+  renderAgent();
   renderTradeAccounts();
   orderPreview();
+  const invested = isNumber(account.equity) && account.equity > 0 && isNumber(account.cash)
+    ? Math.max(0, account.equity - account.cash) : null;
+  text('allocation', invested === null ? '—' : pct(invested / account.equity));
+  text('allocation-note', invested === null ? '等待估值' : '持仓市值 '+money(invested));
   text('drawdown', pct(account.max_dd));
   text('risk', account.halt ? '已暂停新增敞口' : '买入暂停阈值 15%');
   text('cost', money(account.fees + account.slippage));
@@ -1093,6 +1124,10 @@ function selectGroup(key) {
   $('portfolio-auto-panel').hidden = key === 'C';
   $('dex-watch-panel').hidden = key !== 'C';
   selectedAsset = assetGroups[group][0] || '';
+  syncTools();
+  $('auto-drawer').hidden = key === 'C';
+  text('allocation','—');
+  text('allocation-note','等待估值');
   requestedSeries = '';
   seriesRequest++;
   marketPoints = [];
@@ -1125,7 +1160,8 @@ function selectGroup(key) {
   $('submit-order').disabled = true;
   for (const item of document.querySelectorAll('[data-group]')) item.setAttribute('aria-pressed', String(item.dataset.group === group));
   openQuoteStream();
-  selectChart('market');
+  selectChart('candles');
+  renderAgent();
   animate($(view + '-panel'), 'view-enter');
   refresh();
 }
@@ -1145,7 +1181,7 @@ for (const tab of ['paper','research']) {
     scheduleCurve();
   });
 }
-for (const chart of ['market','equity']) $('chart-' + chart).addEventListener('click', () => selectChart(chart));
+for (const chart of ['candles','market','equity']) $('chart-' + chart).addEventListener('click', () => selectChart(chart));
 $('asset').addEventListener('change', (event) => selectAsset(event.target.value));
 for (const button of document.querySelectorAll('[data-side]')) {
   button.addEventListener('click', () => {
@@ -1260,6 +1296,130 @@ window.addEventListener('resize', () => {
   scheduleCurve();
 });
 const initialGroup = new URLSearchParams(location.search).get('group');
+// Page-local alerts stay separate from the order and account state.
+const alerts = [];
+function renderAlerts(){
+  const pending = alerts.filter(a=>a.group===group && !a.hit);
+  text('alert-toggle','价格提醒 · '+pending.length);
+  const list = $('alert-list');
+  list.replaceChildren();
+  const triggered = [];
+  for (const a of alerts.filter(a=>a.group===group)) {
+    const item = document.createElement('li');
+    const label = a.asset+' '+(a.up?'≥':'≤')+' '+usd(a.price);
+    item.textContent = label+(a.hit?' · 已触发 '+a.hit:' · 监测中');
+    if (a.hit) triggered.push(label+' · '+a.hit);
+    const remove = document.createElement('button');
+    remove.className='control-button quiet';
+    remove.textContent='移除';
+    remove.onclick=()=>{alerts.splice(alerts.indexOf(a),1);renderAlerts()};
+    item.append(remove);
+    list.append(item);
+  }
+  $('alert-flash').hidden=!triggered.length;
+  text('alert-flash','已触发　'+triggered.join('　/　'));
+}
+function checkAlerts(live, cohort){
+  if (cohort!==group || !alerts.length) return;
+  let changed=false;
+  for(const a of alerts){
+    if(a.hit || a.group!==group)continue;
+    const quote=live.find(q=>q.asset===a.asset);
+    if(quote && isNumber(quote.mid) && (a.up ? quote.mid>=a.price : quote.mid<=a.price)){
+      a.hit=usd(quote.mid)+' · '+new Date().toLocaleTimeString();
+      changed=true;
+    }
+  }
+  if(changed)renderAlerts();
+}
+function syncTools(){
+  $('spot-tools').hidden=group==='C';
+  $('chart-link').href='/chart?asset='+encodeURIComponent(selectedAsset);
+  $('study-link').hidden=group!=='A';
+  $('study-link').href='/lab?asset='+encodeURIComponent(selectedAsset);
+  $('alert-desk').hidden=true;
+  $('alert-toggle').setAttribute('aria-expanded','false');
+  text('alert-asset',selectedAsset);
+  $('alert-price').value='';
+  renderAlerts();
+}
+$('alert-toggle').onclick=()=>{
+  const panel=$('alert-desk');
+  panel.hidden=!panel.hidden;
+  $('alert-toggle').setAttribute('aria-expanded',String(!panel.hidden));
+  if(!panel.hidden)$('alert-price').focus();
+};
+$('alert-form').onsubmit=e=>{
+  e.preventDefault();
+  const price=$('alert-price').valueAsNumber;
+  if(!Number.isFinite(price)||price<=0||!selectedAsset)return;
+  alerts.push({group,asset:selectedAsset,price,up:$('alert-side').value==='up'});
+  $('alert-price').value='';
+  renderAlerts();
+  refreshQuoteDisplay();
+};
+for(const button of $('periods').children){
+  button.onclick=()=>{
+    for(const item of $('periods').children)item.setAttribute('aria-pressed',String(item===button));
+    scheduleCurve();
+  };
+}
+
+function renderAgent(){
+  const a=state?.portfolio_auto;
+  const info=a?.insights?.[selectedAsset];
+  const enabled=a?.enabled && a.ai;
+  const panel=$('assistant-panel');
+  panel.hidden=group!=='A';
+  panel.parentElement.classList.toggle('wide-chart',panel.hidden);
+  if(panel.hidden)return;
+  const paused=a?.group_paused;
+  const lot=a?.lots.find(l=>l.asset===selectedAsset);
+  const mode=!a?'加载中':paused?'本组暂停':!enabled?'仅观察':state.account.halt?'限制开仓':'自动模拟中';
+  text('agent-mode',mode);
+  $('agent-mode').dataset.mode=paused?'paused':enabled?'active':'inactive';
+  text('agent-asset',selectedAsset+' / USD');
+  const owned=lot?.strategy==='ridge_6h';
+  const action=!isNumber(info?.forecast)?'等待数据':owned?(info.target===0?'退出信号':'持有'):
+    info.target>0?'入场候选':'观望';
+  text('agent-action',action);
+  $('agent-action').className=action==='入场候选'?'positive':action==='退出信号'?'negative':'';
+  text('agent-reason',info?.reason||'等待模型数据');
+  const stats=$('agent-stats');
+  stats.replaceChildren();
+  for(const [key,value] of [
+    ['未来 6h 预测',pct(info?.forecast)],['入场门槛',pct(info?.threshold)],
+    ['近期预测误差',pct(info?.mae)],['零收益基准误差',pct(info?.baseline)],
+    ['24h 涨跌',pct(info?.change24)],['小时波动率',pct(info?.volatility)],
+    ['24h 成交量 · '+selectedAsset,number(info?.volume24)],['持仓止损',usd(lot?.stop)],
+    ['全组自动预算',money(a?.capital_budget)],['可用预算',money(a?.capital_available)]
+  ]){
+    const cell=document.createElement('div');
+    const dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=key;dd.textContent=value;cell.append(dt,dd);stats.append(cell);
+  }
+  const decision=a?.allocations.find(d=>d.asset===selectedAsset);
+  const labels={no_signal:'观望',bought:'模拟买入',holding:'持有',exit_requested:'请求退出',
+    manual_holding:'跳过手动仓位',below_minimum:'低于最小委托',budget_used:'预算不足',unavailable_window:'数据不足'};
+  text('agent-log',decision?'组合最近评估 · '+at(decision.bar_end)+' · '+(labels[decision.status]||decision.status):'当前币种暂无组合决策记录');
+  text('agent-note',lot?.exit_error?'退出等待有效盘口 · '+lot.exit_error:paused?'本组已暂停，自动止损也已暂停。':
+    !enabled?(a?.enabled?'当前由规则策略执行，AI 仅观察。':'AI 仅观察，未开启组合自动交易。'):
+    '模拟交易 · 按小时评估，止损随盘口检查。');
+  text('agent-setup',enabled?'管理 AI 模拟与预算':'设置 AI 自动模拟');
+  $('agent-setup').disabled=!a?.available || portfolioPending;
+}
+$('model-mode').onchange=()=>{
+  portfolioSettingsEdited=true;
+  renderPortfolioAuto();
+};
+$('agent-setup').onclick=()=>{
+  $('auto-drawer').open=true;
+  $('model-mode').value='ridge';
+  $('model-mode').onchange();
+  $('portfolio-cash-budget').focus({preventScroll:true});
+  $('auto-drawer').scrollIntoView({block:'center'});
+};
+
 selectGroup(Object.hasOwn(assetGroups, initialGroup) ? initialGroup : 'A');
 setInterval(refresh, 5000);
 setInterval(() => {
@@ -1270,3 +1430,4 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') refreshQuoteSnapshot();
 });
 setInterval(() => loadSeries(true), 12000);
+if (new URLSearchParams(location.search).get("view") === "research") document.getElementById("tab-research").click();

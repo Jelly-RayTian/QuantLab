@@ -1,0 +1,27 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>策略评估 · QuantLab</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/lab.css"><script defer src="/lab.js"></script></head>
+<body>
+  <header class="top">
+    <div class="shell bar">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>QuantLab</a>
+      <nav class="view-nav" aria-label="终端视图"><a class="tab" href="/chart">K 线</a><a class="tab" href="/">模拟交易</a><a class="tab" href="/?view=research">实验研究</a><a class="tab" href="/futures">永续合约</a><a class="tab" href="/lab" aria-current="page">策略评估</a></nav>
+      <div class="top-right"><span class="stamp">研究模式</span></div>
+    </div>
+  </header><main class="shell lab"><div class="heading"><h1>策略评估</h1><span>Kraken　/　现货　/　1H</span></div>
+<form><label>标的 <select name="asset"><option>BTC</option><option>ETH</option><option>SOL</option></select></label>
+<label>额外延迟 <select name="delay"><option value="0">0 小时</option><option value="1">1 小时</option><option value="2">2 小时</option></select></label>
+<label>冲击系数 (bp) <input name="impact" type="number" min="0" max="500" value="10" required></label>
+<label>调仓间隔 (小时) <select name="interval"><option>1</option><option>4</option><option>12</option><option>24</option></select></label>
+<button>运行回测</button></form><p id="status" role="status"></p>
+<section hidden><div class="summary metrics"></div><div class="charts"><article><div><b id="title"></b><label>显示根数 <input type="range" min="24" max="200" value="96"></label></div>
+<p id="ohlc"></p><canvas aria-label="小时蜡烛图"></canvas></article>
+<article><div><b id="selected"></b>
+<select id="compare" aria-label="对比曲线"><option value="all">全部策略与基准</option><option value="hold">仅对比买入持有</option><option value="off">仅当前策略</option></select></div>
+<p id="detail"></p><canvas aria-label="样本外净值"></canvas><div id="legend"></div><p id="folds"></p></article></div>
+<div class="desk-strip"><h2>样本外排名</h2><button id="export" class="control-button">导出净值 CSV</button></div>
+<p>点击策略查看净值和分段收益。买入持有基准按首尾开盘价计算，满仓且不扣成本。排名先看入围状态，再按净收益减最大回撤排序。</p>
+<article class="scroll"><table><thead><tr><th>策略</th><th>净收益</th><th>最大回撤</th><th>夏普</th><th>索提诺</th><th>模拟回撤 P95</th><th>筛选</th></tr></thead><tbody></tbody></table></article>
+</section>
+<details><summary>回测方法与风险说明</summary>每轮训练 168 小时，向前测试 48 小时，尾段可能不足 48 小时。夏普与索提诺按 8760 小时年化，短期估计可能极不稳定。模拟回撤使用 300 次六小时分块重采样。配对策略假设可做空，未计借贷成本。筛选仅供研究，不触发交易。</details>
+</main></body></html>

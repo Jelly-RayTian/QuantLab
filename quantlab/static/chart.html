@@ -1,0 +1,46 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>专业 K 线 · QuantLab</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/chart.css"><script defer src="/chart.js"></script></head>
+<body>
+  <header class="top">
+    <div class="shell bar">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>QuantLab</a>
+      <nav class="view-nav" aria-label="终端视图"><a class="tab" href="/chart" aria-current="page">K 线</a><a class="tab" href="/">模拟交易</a><a class="tab" href="/?view=research">实验研究</a><a class="tab" href="/futures">永续合约</a><a class="tab" href="/lab">策略评估</a></nav>
+      <div class="top-right"><span class="stamp">行情终端</span></div>
+    </div>
+  </header><main class="shell terminal">
+  <div class="market-line">
+    <div class="symbol">
+      <select id="venue" aria-label="市场"><option value="kraken">Kraken 现货</option><option value="kraken-perpetual">Kraken 永续</option></select>
+      <select id="asset" aria-label="交易对"></select>
+    </div>
+    <div><small>最近收盘</small><strong id="last">—</strong></div>
+    <div><small>单根涨跌</small><strong id="move">—</strong></div>
+    <div><small>区间最高</small><strong id="high">—</strong></div>
+    <div><small>区间最低</small><strong id="low">—</strong></div>
+    <div><small>区间涨跌</small><strong id="change">—</strong></div>
+  </div>
+  <div id="workspace">
+    <div class="tools">
+      <div id="frames" role="group" aria-label="K 线周期"></div>
+      <div class="indicators">
+        <button id="ma7" aria-pressed="true">MA 7</button>
+        <button id="ma25" aria-pressed="true">MA 25</button>
+        <button id="ma99" aria-pressed="false">MA 99</button>
+        <button id="volume" aria-pressed="true">成交量</button>
+      </div>
+      <div class="actions">
+        <button id="minus" aria-label="缩小">−</button><button id="plus" aria-label="放大">＋</button>
+        <button id="reset">回到最新</button><button id="full">全屏</button>
+      </div>
+    </div>
+    <div id="readout"></div>
+    <canvas id="kline" tabindex="0" aria-label="蜡烛图。左右方向键浏览，滚轮缩放，拖动查看历史，双击复位。"></canvas>
+    <div class="foot"><span id="status" role="status">正在读取本地行情…</span><span id="count"></span></div>
+  </div>
+  <div class="bottom">
+    <span>UTC　·　仅已收盘 K 线　·　滚轮缩放，拖动回看，双击复位</span>
+    <div><a id="lab-link" class="control-button" href="/lab">评估策略 ↗</a>
+    <button id="save">导出可见区间 CSV</button></div>
+  </div>
+</main></body></html>

@@ -166,8 +166,16 @@ function render() {
   }
   $('f-order-button').disabled = pending || account.halted || !available.some(row => row.asset === $('f-asset').value);
 
-  const cards = markets.map(row => {
-    const card = document.createElement('section');
+  const query = $('contract-query').value.trim().toUpperCase();
+  const order = $('contract-sort').value;
+  const matches = markets.filter(m => m.asset.includes(query));
+  if (order !== 'default') matches.sort((a,b) =>
+    Number(a.funding == null)-Number(b.funding == null) || (order === 'high' ? b.funding-a.funding : a.funding-b.funding));
+  $('perp-chart').href='/chart?venue=kraken-perpetual&asset='+encodeURIComponent(assetSelect.value);
+  const cards = matches.map(row => {
+    const card = document.createElement('a');
+    card.href='/chart?venue=kraken-perpetual&asset='+encodeURIComponent(row.asset);
+    card.title='查看 '+row.asset+' 合约 K 线';
     card.className = 'quote futures-quote';
     const name = document.createElement('div');
     name.className = 'quote-symbol';
@@ -182,15 +190,20 @@ function render() {
     return card;
   });
   $('f-markets').replaceChildren(...cards);
+  if (!cards.length) text('f-markets','没有匹配的合约');
+  const filter = $('lot-filter').value;
+  const lots = state.lots.filter(lot => ({
+    all:true, open:!lot.closed, closed:!!lot.closed, manual:!lot.strategy, auto:!!lot.strategy
+  })[filter]);
 
-  table('f-lots',['合约','方向','来源','状态','入场价','名义金额','净盈亏','资金费','手续费','滑点成本','止损价','开仓时间','平仓时间'],state.lots.map(lot=>[
+  table('f-lots',['合约','方向','来源','状态','入场价','名义金额','净盈亏','资金费','手续费','滑点成本','止损价','开仓时间','平仓时间'],lots.map(lot=>[
     lot.asset, lot.direction > 0 ? '多' : '空', lot.strategy ? '自动 · ' + (labels[lot.strategy] || lot.strategy) : '手动',
     lot.closed ? '已平 · ' + (reasons[lot.reason] || '平仓') : '持仓中',
     price(lot.entry), money(lot.notional), money(lot.net), money(lot.funding),
     money(lot.fee_in + (lot.fee_out ?? 0)), money(lot.slip_in + (lot.slip_out ?? 0)),
     price(lot.stop), when(lot.opened),
     when(lot.closed),
-  ]),'目前没有合约成交。');
+  ]),'没有符合条件的合约成交。');
   const studies = state.studies ?? [state.validation, state.short_validation].filter(Boolean);
   text('f-study-note',studies.length ? '计入手续费、滑点和历史资金费。逐周验证的收益取四周平均。最终测试封存。' : '等待独立的历史验证。');
   const cells = studies.flatMap(study => study.results.map(r => {
@@ -250,6 +263,9 @@ async function paperPost(path, payload) {
 }
 
 for (const id of ['f-budget','f-risk']) $(id).addEventListener('input',()=>{dirty = true; preview();});
+for (const id of ['lot-filter','contract-query','contract-sort']) {
+  $(id).addEventListener('input',()=>{ if(state) render(); });
+}
 $('f-asset').addEventListener('change',render);
 $('futures-settings').addEventListener('submit',event=>{
   event.preventDefault();
